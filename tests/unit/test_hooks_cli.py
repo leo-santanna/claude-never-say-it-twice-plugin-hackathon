@@ -22,10 +22,12 @@ def run_hook(event: str, payload: dict, env_extra=None):
 
 
 class HookTests(ProjectCase):
-    def test_no_ledger_is_silent(self):
+    def test_no_ledger_injects_protocol_only_and_writes_nothing(self):
         proc = run_hook("SessionStart", {"cwd": self.root, "source": "startup"})
         self.assertEqual(proc.returncode, 0)
-        self.assertEqual(proc.stdout, "")
+        ctx = json.loads(proc.stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("nsit.py\" add --statement", ctx)
+        self.assertLessEqual(util.approx_tokens(ctx), 250)
         self.assertFalse(os.path.exists(os.path.join(self.root, ".claude")))
 
     def test_session_start_renders_and_injects_when_out_of_sync(self):
@@ -38,8 +40,9 @@ class HookTests(ProjectCase):
         self.assertIn("Use pnpm, never npm.", ctx)
         self.assertLessEqual(util.approx_tokens(ctx), hooks.SESSION_START_TOKENS)
         self.assertIn(render.BEGIN, self.read("CLAUDE.md"))
-        # in sync now: second start injects nothing (CLAUDE.md is loaded natively)
-        self.assertEqual(run_hook("SessionStart", {"cwd": self.root}).stdout, "")
+        # in sync now: second start injects only the protocol (CLAUDE.md is loaded natively)
+        ctx2 = json.loads(run_hook("SessionStart", {"cwd": self.root}).stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertNotIn("Use pnpm, never npm.", ctx2)
 
     def test_child_guard(self):
         ledger.add_rule(self.root, sample_rule())
@@ -54,7 +57,7 @@ class HookTests(ProjectCase):
         self.assertIn("LedgerError", self.read(".claude/nsit/errors.log"))
 
     def test_unknown_event_is_noop(self):
-        proc = run_hook("PreToolUse", {"cwd": self.root, "tool_name": "Bash"})
+        proc = run_hook("Notification", {"cwd": self.root})
         self.assertEqual((proc.returncode, proc.stdout), (0, ""))
 
     def test_metrics_written_when_enabled(self):
@@ -95,7 +98,7 @@ class CliTests(ProjectCase):
     def test_add_json_and_rejection(self):
         p = self.nsit("add", "--json", "-", stdin=json.dumps(sample_rule()))
         self.assertEqual(p.returncode, 0, p.stderr)
-        bad = self.nsit("add", "--statement", "x", "--who", "y")
+        bad = self.nsit("add", "--statement", "x")
         self.assertEqual(bad.returncode, 2)
         self.assertIn("needs a why", bad.stderr)
 
@@ -117,5 +120,6 @@ class CompatTests(ProjectCase):
     def test_hooks_json_points_at_entry(self):
         with open(os.path.join(REPO, "solution", "hooks", "hooks.json")) as fh:
             cfg = json.load(fh)
-        cmd = cfg["hooks"]["SessionStart"][0]["hooks"][0]["command"]
-        self.assertIn("${CLAUDE_PLUGIN_ROOT}/scripts/nsit.py", cmd)
+        for event in ("SessionStart", "UserPromptSubmit", "Stop"):
+            cmd = cfg["hooks"][event][0]["hooks"][0]["command"]
+            self.assertIn("${CLAUDE_PLUGIN_ROOT}/scripts/nsit.py\" hook " + event, cmd)

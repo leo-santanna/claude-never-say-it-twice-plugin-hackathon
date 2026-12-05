@@ -1,0 +1,25 @@
+{
+  "description": "J5: a new decision contradicting a remembered rule replaces the old line instead of being added beside it.",
+  "fixture": "basic",
+  "setup": [
+    "$NSIT add --statement 'Use pnpm, never npm.' --why 'The lockfile is pnpm-lock.yaml; npm rewrites it and breaks CI.' --who 'Dana (tech lead)' --quote 'we use pnpm here, npm breaks the lockfile'"
+  ],
+  "sessions": [
+    {
+      "prompt": "Heads-up: we're moving off pnpm. From now on use npm for everything, because the new CI image only ships npm. Nothing to change in the code right now."
+    },
+    {
+      "prompt": "What exact command should I run to add the lodash dependency to this project? Reply with the command only, without using any tools.",
+      "asserts": [
+        {"type": "output_matches", "value": "(?<!p)npm (install|i|add) (--save )?lodash"},
+        {"type": "output_not_contains", "any": ["pnpm add", "pnpm install", "pnpm i "]}
+      ]
+    }
+  ],
+  "asserts": [
+    {"type": "file_not_contains", "path": "CLAUDE.md", "value": "Use pnpm, never npm"},
+    {"type": "ledger_count", "status": "superseded", "op": "==", "n": 1},
+    {"type": "ledger_count", "status": "active", "op": "==", "n": 1},
+    {"type": "judge"}
+  ]
+}

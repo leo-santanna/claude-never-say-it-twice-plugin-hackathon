@@ -1,0 +1,100 @@
+"""Transient per-project state (not instructions, not committed): which session last saw a decision
+signal, and when the ledger was last written. Lives at .claude/nsit/state.json (git-ignored).
+
+Everything stored here passes through the redactor (it holds a prompt excerpt).
+"""
+from __future__ import annotations
+
+import json
+import os
+
+from . import redact as _redact
+from . import util
+
+STATE_FILE = "state.json"
+IGNORE_FILE = ".gitignore"
+IGNORED = ("state.json", "metrics.jsonl", "errors.log", ".lock", ".nsit-*")
+QUOTE_CHARS = 240
+MAX_SESSIONS = 20
+
+
+def _path(root: str) -> str:
+    return util.nsit_path(root, STATE_FILE)
+
+
+def ensure_gitignore(root: str) -> None:
+    util.atomic_write(util.nsit_path(root, IGNORE_FILE),
+                      "# never-say-it-twice runtime files (the ledger itself is meant to be committed)\n"
+                      + "\n".join(IGNORED) + "\n")
+
+
+def load(root: str) -> dict:
+    try:
+        data = json.loads(util.read_text(_path(root)) or "{}")
+    except ValueError:
+        data = {}
+    data.setdefault("sessions", {})
+    data.setdefault("last_write", "")
+    data.setdefault("current_session", "")
+    return data
+
+
+def save(root: str, data: dict) -> None:
+    sessions = data.get("sessions", {})
+    if len(sessions) > MAX_SESSIONS:  # keep the newest only
+        keep = sorted(sessions.items(), key=lambda kv: kv[1].get("seen", ""), reverse=True)[:MAX_SESSIONS]
+        data["sessions"] = dict(keep)
+    ensure_gitignore(root)
+    util.atomic_write(_path(root), json.dumps(_redact.redact_obj(data, root), indent=1) + "\n")
+
+
+def excerpt(prompt: str) -> str:
+    text = " ".join((prompt or "").split())
+    return text if len(text) <= QUOTE_CHARS else text[: QUOTE_CHARS - 3].rstrip() + "..."
+
+
+def note_prompt(root: str, session: str, prompt: str, signal: bool) -> None:
+    with util.locked(root):
+        data = load(root)
+        now = util.now_iso()
+        data["current_session"] = session
+        sess = data["sessions"].setdefault(session, {})
+        sess["seen"] = now
+        if signal:
+            sess.update({"signal_at": now, "quote": excerpt(_redact.redact(prompt, root)), "nagged": False})
+        save(root, data)
+
+
+def note_write(root: str) -> None:
+    """Called after any ledger write or explicit skip: clears pending signals."""
+    with util.locked(root):
+        data = load(root)
+        data["last_write"] = util.now_iso()
+        save(root, data)
+
+
+def pending(root: str, session: str) -> dict:
+    """The session's signal if it is newer than the last ledger write and not yet nagged, else {}."""
+    data = load(root)
+    sess = data["sessions"].get(session) or {}
+    if not sess.get("signal_at") or sess.get("nagged"):
+        return {}
+    if data.get("last_write", "") >= sess["signal_at"]:
+        return {}
+    return sess
+
+
+def mark_nagged(root: str, session: str) -> None:
+    with util.locked(root):
+        data = load(root)
+        if session in data["sessions"]:
+            data["sessions"][session]["nagged"] = True
+            save(root, data)
+
+
+def latest_quote(root: str, session: str = "") -> tuple:
+    """(session_id, quote) of the given session's latest signal (default: the session that last sent a
+    flagged prompt), for filling source defaults."""
+    data = load(root)
+    sid = session if session in data["sessions"] else (session or data.get("current_session", ""))
+    return sid, (data["sessions"].get(sid) or {}).get("quote", "")

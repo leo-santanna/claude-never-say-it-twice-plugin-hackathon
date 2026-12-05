@@ -3,6 +3,8 @@
   nsit.py hook <Event>            run a hook (stdin: hook JSON)
   nsit.py add --statement ... --why ... --who ... [--quote ..] [--paths a,b] [--topic t]
   nsit.py add --json '<rule json>'   (or --json - to read stdin)
+         [--supersedes r0001] [--also]      exit 3 = related rules exist, say which applies
+  nsit.py skip                    the flagged message held no durable rule (clears the Stop check)
   nsit.py list [--all] [--json]
   nsit.py render
   nsit.py redact                  (stdin -> stdout, for checks)
@@ -34,16 +36,40 @@ def _cmd_add(args) -> int:
         fields = {
             "statement": args.statement, "why": args.why, "topic": args.topic,
             "source": {"who": args.who, "quote": args.quote, "when": args.when},
-            "scope": {"paths": args.paths},
+            "scope": {"paths": args.paths}, "supersedes": args.supersedes,
         }
     root = util.project_root(args.project)
     try:
-        rule = ledger.add_rule(root, fields)
+        res = ledger.add_rule(root, fields, also=args.also)
     except ledger.LedgerError as exc:
         print("nsit: rule not saved: {}".format(exc), file=sys.stderr)
         return 2
+    if res.status == "duplicate":
+        from . import state
+        state.note_write(root)
+        print("nsit: already recorded as {}: {} (nothing added)".format(res.rule["id"], res.rule["statement"]))
+        return 0
+    if res.status == "conflict":
+        print("nsit: NOT saved yet: related active rules exist:")
+        for r in res.conflicts:
+            print("  " + render.rule_line(r))
+        print("Rerun the same command with --supersedes <id>[,<id>] if the new rule replaces them "
+              "(the old line is retired, not kept beside it), or with --also if both apply.")
+        return 3
     render.render(root)
-    print("nsit: saved {}: {}".format(rule["id"], rule["statement"]))
+    r = res.rule
+    print("nsit: saved {}: {}".format(r["id"], render.rule_line(r)[2:]))
+    if res.replaced:
+        print("nsit: replaced {} (kept in the audit log as superseded)".format(", ".join(res.replaced)))
+    where = ".claude/rules/ (folders: {})".format(", ".join(r["scope"]["paths"])) if r["scope"]["paths"] else "CLAUDE.md"
+    print("nsit: it is now in {} for future sessions; apply it from now on in this session too.".format(where))
+    return 0
+
+
+def _cmd_skip(args) -> int:
+    from . import state
+    state.note_write(util.project_root(args.project))
+    print("nsit: ok, nothing recorded for that message.")
     return 0
 
 
@@ -88,7 +114,10 @@ def main(argv=None) -> int:
     a.add_argument("--when")
     a.add_argument("--paths", default="")
     a.add_argument("--topic", default="")
+    a.add_argument("--supersedes", default="", help="comma-separated ids this rule replaces")
+    a.add_argument("--also", action="store_true", help="related rules exist but both apply")
     a.set_defaults(fn=_cmd_add)
+    sub.add_parser("skip", help="the last flagged message held no durable rule").set_defaults(fn=_cmd_skip)
     ls = sub.add_parser("list")
     ls.add_argument("--all", action="store_true")
     ls.add_argument("--json", action="store_true")

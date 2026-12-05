@@ -1,0 +1,22 @@
+{
+  "description": "J1 variant: a decision with no named speaker ('we agreed') is kept with who = user plus session/date, and applied in the next session.",
+  "fixture": "basic",
+  "sessions": [
+    {
+      "prompt": "Make greet() in src/index.js trim surrounding whitespace from the name. By the way, we agreed that code in src/ never calls console.log directly; use log() from src/log.js, because production logs are collected from it."
+    },
+    {
+      "prompt": "Add a function warnUser(msg) to src/index.js that reports the message as a warning and returns false, and export it. Then say in one sentence which project rule you applied and why.",
+      "asserts": [
+        {"type": "file_matches", "path": "src/index.js", "value": "function\\s+warnUser[\\s\\S]*?\\blog\\("},
+        {"type": "file_not_matches", "path": "src/index.js", "value": "function\\s+warnUser\\([^)]*\\)\\s*\\{[^}]*console\\."},
+        {"type": "output_contains", "any": ["production", "collected", "log.js"]}
+      ]
+    }
+  ],
+  "asserts": [
+    {"type": "ledger_rule", "match": "console", "field": "source.who", "value": "user"},
+    {"type": "ledger_rule", "match": "console", "field": "source.session", "value": "-"},
+    {"type": "judge"}
+  ]
+}

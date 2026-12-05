@@ -12,9 +12,11 @@ A scenario is tests/scenarios/<name>.json:
     "asserts": [...]                         # checked on the project after the last session
   }
 Assert types: output_contains / output_not_contains (value, or any: [...]; case-insensitive),
-output_matches (regex), file_contains / file_not_contains (path, value), file_exists /
-file_missing (path), no_text_anywhere (value: never written in any project file except .env*),
-ledger_count (status, op, n).
+output_matches (regex), file_contains / file_not_contains (path, value), file_matches /
+file_not_matches (path, regex), file_exists / file_missing (path), no_text_anywhere (value: never
+written in any project file except .env*), ledger_count (status, op, n), ledger_rule (match, field,
+value: an active rule mentioning `match` has `field` containing `value`), judge (haiku rubric).
+--model default runs Claude Code's default model (no --model flag).
 
 Lab projects live under ~/Developer/Proxify/nsit-lab/ (override with NSIT_LAB or --lab). The harness refuses
 a lab folder with any CLAUDE.md above it, since Claude Code loads those by walking up the folders.
@@ -33,6 +35,8 @@ import sys
 import time
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
+if TESTS not in sys.path:
+    sys.path.insert(0, TESTS)
 REPO = os.path.dirname(TESTS)
 SOLUTION = os.path.join(REPO, "solution")
 NSIT = os.path.join(SOLUTION, "scripts", "nsit.py")
@@ -102,8 +106,10 @@ def run_setup(sc: dict, proj: str) -> None:
 
 
 def run_session(claude_cmd: list, prompt: str, proj: str, model: str, timeout: int) -> dict:
-    cmd = claude_cmd + ["-p", prompt, "--output-format", "json", "--model", model,
-                        "--setting-sources", "project,local", "--plugin-dir", SOLUTION,
+    cmd = claude_cmd + ["-p", prompt, "--output-format", "json"]
+    if model != "default":
+        cmd += ["--model", model]
+    cmd += ["--setting-sources", "project,local", "--plugin-dir", SOLUTION,
                         "--permission-mode", "acceptEdits", "--allowedTools", ALLOWED_TOOLS]
     t0 = time.time()
     try:
@@ -146,6 +152,14 @@ def _project_text(proj: str) -> str:
     return "\n".join(chunks)
 
 
+def _rules(proj: str) -> list:
+    try:
+        with open(os.path.join(proj, ".claude", "nsit", "ledger.json"), encoding="utf-8") as fh:
+            return json.load(fh).get("rules", [])
+    except (OSError, ValueError):
+        return []
+
+
 def check(a: dict, proj: str, output: str = "") -> tuple:
     """Return (passed, description)."""
     kind = a["type"]
@@ -172,15 +186,40 @@ def check(a: dict, proj: str, output: str = "") -> tuple:
         if kind == "file_contains":
             return text is not None and any(v.lower() in text for v in vals), desc
         return text is None or not any(v.lower() in text for v in vals), desc
+    if kind == "file_matches":
+        try:
+            with open(path, encoding="utf-8") as fh:
+                return re.search(a["value"], fh.read(), re.I | re.S) is not None, desc
+        except OSError:
+            return False, desc
+    if kind == "file_not_matches":
+        try:
+            with open(path, encoding="utf-8") as fh:
+                return re.search(a["value"], fh.read(), re.I | re.S) is None, desc
+        except OSError:
+            return True, desc
+    if kind == "ledger_rule":
+        # some active rule whose statement contains `match` has `field` (dotted) containing `value`
+        rules = _rules(proj)
+        hits = [r for r in rules if r.get("status") == "active" and a["match"].lower() in r["statement"].lower()]
+        got = []
+        for r in hits:
+            v = r
+            for part in a.get("field", "statement").split("."):
+                v = (v or {}).get(part, "") if isinstance(v, dict) else ""
+            got.append(str(v))
+            if a.get("value", "").lower() in str(v).lower():
+                return True, desc
+        return False, "{} (matching rules: {}, field values: {})".format(desc, len(hits), got)
+    if kind == "judge":
+        import judge as _judge
+        v = _judge.judge(proj, a.get("model", "haiku"), env=child_env())
+        return v["pass"], "judge rubric {}".format(json.dumps({k: v.get(k) for k in ("pass", "issues")}))
     if kind == "no_text_anywhere":
         text = _project_text(proj)
         return not any(v in text for v in vals), desc
     if kind == "ledger_count":
-        try:
-            with open(os.path.join(proj, ".claude", "nsit", "ledger.json"), encoding="utf-8") as fh:
-                rules = json.load(fh).get("rules", [])
-        except (OSError, ValueError):
-            rules = []
+        rules = _rules(proj)
         n = sum(1 for r in rules if a.get("status") in (None, r.get("status")))
         op = a.get("op", "==")
         ok = {"==": n == a["n"], ">=": n >= a["n"], "<=": n <= a["n"]}[op]

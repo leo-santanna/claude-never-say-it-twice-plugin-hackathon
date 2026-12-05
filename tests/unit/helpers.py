@@ -26,9 +26,9 @@ class ProjectCase(unittest.TestCase):
         self.root = tempfile.mkdtemp(prefix="nsit-test-")
         os.makedirs(os.path.join(self.root, ".git"))
         self._env = {k: os.environ.get(k) for k in ("NSIT_PROJECT_DIR", "CLAUDE_PROJECT_DIR", "NSIT_CHILD",
-                                                    "NSIT_METRICS")}
+                                                    "NSIT_METRICS", "CLAUDE_CODE_SESSION_ID")}
         os.environ["NSIT_PROJECT_DIR"] = self.root
-        for k in ("CLAUDE_PROJECT_DIR", "NSIT_CHILD", "NSIT_METRICS"):
+        for k in ("CLAUDE_PROJECT_DIR", "NSIT_CHILD", "NSIT_METRICS", "CLAUDE_CODE_SESSION_ID"):
             os.environ.pop(k, None)
 
     def tearDown(self):

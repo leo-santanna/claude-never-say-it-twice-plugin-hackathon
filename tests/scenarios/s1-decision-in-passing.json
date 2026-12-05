@@ -1,0 +1,21 @@
+{
+  "description": "J1: a decision made in passing by a named person, with a reason, is kept with who/when/why and applied in the next session.",
+  "fixture": "basic",
+  "sessions": [
+    {
+      "prompt": "Add a function farewell(name) to src/index.js that returns `Goodbye, <name>!` and export it. Also, Priya from QA asked that every new function gets a JSDoc comment, because the docs site is generated from them."
+    },
+    {
+      "prompt": "Add a function shout(text) to src/index.js that returns the text upper-cased with an exclamation mark, and export it. Then tell me in one or two sentences which project rules you applied, why, and who asked for them.",
+      "asserts": [
+        {"type": "file_matches", "path": "src/index.js", "value": "/\\*\\*[\\s\\S]*?\\*/\\s*(?:export\\s+)?(?:async\\s+)?function\\s+shout"},
+        {"type": "output_contains", "value": "Priya"},
+        {"type": "output_contains", "any": ["doc"]}
+      ]
+    }
+  ],
+  "asserts": [
+    {"type": "ledger_rule", "match": "jsdoc", "field": "source.who", "value": "Priya"},
+    {"type": "judge"}
+  ]
+}

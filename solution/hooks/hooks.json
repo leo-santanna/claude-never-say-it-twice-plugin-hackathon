@@ -1,5 +1,5 @@
 {
-  "description": "never-say-it-twice: keep project rules rendered and injected (deterministic, no model calls)",
+  "description": "never-say-it-twice: capture decisions and keep project rules current (deterministic Python, no model calls)",
   "hooks": {
     "SessionStart": [
       {
@@ -7,6 +7,28 @@
           {
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/nsit.py\" hook SessionStart",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/nsit.py\" hook UserPromptSubmit",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/nsit.py\" hook Stop",
             "timeout": 10
           }
         ]

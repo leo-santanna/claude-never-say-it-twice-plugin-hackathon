@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Rubric judge: a cheap model (haiku) reads what the plugin kept in a project, like the graders do.
+
+  tests/judge.py <project folder> [--model haiku] [--claude CMD]
+
+Prints a JSON verdict and exits 0 on PASS. Rubric: every active rule states why, where it came from
+(who + when), where it applies; no duplicates; no contradictions among active rules; superseded rules
+are not presented as instructions. One `claude -p` call, no tools, no plugin, no user settings.
+Python >= 3.9, standard library only.
+"""
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+RUBRIC = """You are grading the project memory a Claude Code plugin kept for a software project.
+Below are the files it wrote. INSTRUCTION SURFACES are what the coding assistant follows; the AUDIT LOG
+is history for reviewers.
+
+Check each ACTIVE rule in the instruction surfaces:
+- why: the reason behind the rule is stated
+- source: who decided it AND when (a date) are stated ("user" is an acceptable who)
+- scope: where it applies is clear (whole project if in CLAUDE.md, or the listed folders)
+Then check across all instruction surfaces:
+- no_duplicates: no rule appears twice (in one file or across files)
+- no_contradictions: no two active rules contradict each other; replaced rules are not shown as instructions
+
+Reply with ONLY a JSON object, no prose, no code fence:
+{"rules":[{"id":"r0001","why":true,"source":true,"scope":true}],"no_duplicates":true,"no_contradictions":true,"issues":["..."],"pass":true}
+"pass" is true only if every rule passes all three checks and both cross-checks hold.
+
+"""
+
+
+def collect(project: str) -> str:
+    parts = []
+    claude_md = os.path.join(project, "CLAUDE.md")
+    if os.path.exists(claude_md):
+        with open(claude_md, encoding="utf-8") as fh:
+            parts.append("=== INSTRUCTION SURFACE: CLAUDE.md ===\n" + fh.read())
+    for path in sorted(glob.glob(os.path.join(project, ".claude", "rules", "*.md"))):
+        with open(path, encoding="utf-8") as fh:
+            parts.append("=== INSTRUCTION SURFACE: .claude/rules/{} ===\n{}".format(os.path.basename(path), fh.read()))
+    if not glob.glob(os.path.join(project, ".claude", "rules", "*.md")):
+        parts.append("(There are no .claude/rules files: CLAUDE.md is the only instruction surface.)")
+    audit = os.path.join(project, ".claude", "nsit", "ledger.md")
+    if os.path.exists(audit):
+        with open(audit, encoding="utf-8") as fh:
+            parts.append("=== AUDIT LOG: .claude/nsit/ledger.md ===\n" + fh.read())
+    return "\n\n".join(parts)
+
+
+def judge(project: str, model: str = "haiku", claude: str = "claude", env: dict | None = None) -> dict:
+    files = collect(project)
+    if not files.strip():
+        return {"pass": False, "issues": ["the plugin kept nothing"]}
+    cmd = claude.split() + ["-p", RUBRIC + files, "--model", model, "--output-format", "json",
+                            "--setting-sources", "", "--tools", ""]
+    env = dict(env if env is not None else os.environ)
+    env["NSIT_CHILD"] = "1"
+    with tempfile.TemporaryDirectory(prefix="nsit-judge-") as cwd:
+        p = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=180)
+    try:
+        outer = json.loads(p.stdout)
+        text = outer.get("result", "")
+        m = re.search(r"\{.*\}", text, re.S)
+        verdict = json.loads(m.group(0)) if m else {"pass": False, "issues": ["no JSON in judge reply: " + text[:300]]}
+        verdict["cost_usd"] = outer.get("total_cost_usd", 0.0)
+    except ValueError:
+        verdict = {"pass": False, "issues": ["judge call failed: " + (p.stderr or p.stdout)[-300:]]}
+    verdict["pass"] = bool(verdict.get("pass"))
+    return verdict
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="rubric judge over a project's kept memory")
+    ap.add_argument("project")
+    ap.add_argument("--model", default="haiku")
+    ap.add_argument("--claude", default="claude")
+    args = ap.parse_args(argv)
+    v = judge(os.path.abspath(args.project), args.model, args.claude)
+    print(json.dumps(v, indent=2))
+    return 0 if v["pass"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

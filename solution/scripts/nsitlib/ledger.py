@@ -6,8 +6,10 @@ atomic and always pass through the secret redactor.
 """
 from __future__ import annotations
 
+import difflib
 import json
 import os
+import re
 
 from . import redact as _redact
 from . import util
@@ -117,16 +119,128 @@ def normalize(fields: dict, rule_id: str) -> dict:
     }
 
 
-def add_rule(root: str, fields: dict) -> dict:
-    """Append a new active rule (CP1: no dedupe yet, that is CP2) and return it."""
+_STOP = set("""a an the and or but if then so to of in on at for from by with without into onto as is are be
+been was were it its this that these those we you i our your they them their he she his her not no never
+always dont don't do does did use using used should must shall will would can could please now from
+also any all every each new old only just more less than instead rather here there project code file files
+going forward on anymore any more let's lets via per""".split())
+_WORD = re.compile(r"[a-z0-9][a-z0-9_.+#-]*")
+DUPLICATE_RATIO = 0.85
+RELATED_JACCARD = 0.2
+
+
+def keywords(text: str) -> set:
+    return {w.strip(".") for w in _WORD.findall((text or "").lower())
+            if len(w.strip(".")) >= 3 and w.strip(".") not in _STOP}
+
+
+def _scope_key(rule: dict) -> tuple:
+    return tuple(sorted((rule.get("scope") or {}).get("paths") or []))
+
+
+def _norm(text: str) -> str:
+    return " ".join(_WORD.findall((text or "").lower()))
+
+
+def find_duplicate(data: dict, rule: dict):
+    """An active rule with the same scope that says the same thing (near-identical wording)."""
+    target = _norm(rule["statement"])
+    for r in active(data):
+        if _scope_key(r) != _scope_key(rule):
+            continue
+        if difflib.SequenceMatcher(None, _norm(r["statement"]), target).ratio() >= DUPLICATE_RATIO:
+            return r
+    return None
+
+
+def related(data: dict, text: str, limit: int = 5, exclude=()) -> list:
+    """Active rules sharing enough keywords with text, best first (deterministic, no model)."""
+    words = keywords(text)
+    if not words:
+        return []
+    scored = []
+    for r in active(data):
+        if r["id"] in exclude:
+            continue
+        rw = keywords(r["statement"] + " " + r.get("topic", ""))
+        if not rw:
+            continue
+        inter = words & rw
+        jac = len(inter) / float(len(words | rw))
+        if inter and jac >= RELATED_JACCARD:
+            scored.append((jac, r["id"], r))
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    return [r for _, _, r in scored[:limit]]
+
+
+def _supersede(data: dict, ids: list, new: dict) -> list:
+    done = []
+    for r in data["rules"]:
+        if r["id"] in ids and r.get("status") == "active":
+            r["status"] = "superseded"
+            r["superseded_by"] = new["id"]
+            r["status_reason"] = "replaced by {} on {}: {}".format(new["id"], new["created"][:10], new["statement"])
+            r["updated"] = new["created"]
+            done.append(r["id"])
+    return done
+
+
+class AddResult(object):
+    def __init__(self, status: str, rule: dict, replaced=None, conflicts=None):
+        self.status = status  # added | duplicate | conflict
+        self.rule = rule
+        self.replaced = replaced or []
+        self.conflicts = conflicts or []
+
+
+def add_rule(root: str, fields: dict, also: bool = False) -> AddResult:
+    """Add a rule while keeping the ledger clean (J5).
+
+    - near-duplicate of an active rule in the same scope -> not added (status "duplicate")
+    - `supersedes` ids, or an active rule with the same `topic` and scope -> those are replaced
+    - otherwise, related active rules (keyword overlap) -> not added (status "conflict") unless
+      `also` is set: the caller must say whether the new rule replaces them or applies alongside.
+    Source defaults: who = "user"; session and quote from the current session's state.
+    """
+    from . import state as _state
+
     with util.locked(root):
         data = load(root)
+        fields = _redact.redact_obj(dict(fields), root)
+        src = dict(fields.get("source") or {})
+        if not (src.get("who") or "").strip():
+            src["who"] = "user"
+        sid, quote = _state.latest_quote(root, src.get("session") or os.environ.get("CLAUDE_CODE_SESSION_ID", ""))
+        if not src.get("session"):
+            src["session"] = sid
+        if not (src.get("quote") or "").strip():
+            src["quote"] = quote
+        fields["source"] = src
         rule_id = "r{:04d}".format(int(data.get("next_id", 1)))
-        rule = normalize(_redact.redact_obj(fields, root), rule_id)
+        rule = normalize(fields, rule_id)
+
+        dup = find_duplicate(data, rule)
+        if dup is not None:
+            return AddResult("duplicate", dup)
+
+        unknown = [i for i in rule["supersedes"] if not any(r["id"] == i for r in data["rules"])]
+        if unknown:
+            raise LedgerError("supersedes names unknown rule ids: {}".format(", ".join(unknown)))
+        targets = list(rule["supersedes"])
+        if rule["topic"]:
+            targets += [r["id"] for r in active(data) if r.get("topic") == rule["topic"]
+                        and _scope_key(r) == _scope_key(rule) and r["id"] not in targets]
+        if not targets and not also:
+            conflicts = related(data, rule["statement"] + " " + rule["topic"])
+            if conflicts:
+                return AddResult("conflict", rule, conflicts=conflicts)
+        rule["supersedes"] = targets
+        replaced = _supersede(data, targets, rule)
         data["rules"].append(rule)
         data["next_id"] = int(data.get("next_id", 1)) + 1
         save(root, data)
-    return rule
+    _state.note_write(root)
+    return AddResult("added", rule, replaced=replaced)
 
 
 def active(data: dict) -> list:
