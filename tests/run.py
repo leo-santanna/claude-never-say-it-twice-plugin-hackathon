@@ -16,8 +16,8 @@ output_matches (regex), file_contains / file_not_contains (path, value), file_ex
 file_missing (path), no_text_anywhere (value: never written in any project file except .env*),
 ledger_count (status, op, n).
 
-Lab projects live under ~/Developer/Proxify/nsit-lab/ (override with NSIT_LAB or --lab), never inside
-the hackathon workspace, so no workspace CLAUDE.md leaks in via the parent-folder walk.
+Lab projects live under ~/Developer/Proxify/nsit-lab/ (override with NSIT_LAB or --lab). The harness refuses
+a lab folder with any CLAUDE.md above it, since Claude Code loads those by walking up the folders.
 Python >= 3.9, standard library only.
 """
 from __future__ import annotations
@@ -37,7 +37,6 @@ REPO = os.path.dirname(TESTS)
 SOLUTION = os.path.join(REPO, "solution")
 NSIT = os.path.join(SOLUTION, "scripts", "nsit.py")
 DEFAULT_LAB = os.path.join(os.path.expanduser("~"), "Developer", "Proxify", "nsit-lab")
-FORBIDDEN_LAB_PARENT = os.path.dirname(REPO)  # the hackathon workspace
 ALLOWED_TOOLS = "Bash Read Edit Write Glob Grep"
 # Env vars of an enclosing Claude Code session that must not leak into the child sessions.
 _STRIP_PREFIXES = ("CLAUDE_CODE_", "CLAUDE_AGENT_SDK", "CLAUDE_PREVIEW", "CLAUDE_EFFORT", "CLAUDE_PID",
@@ -64,10 +63,24 @@ def load_scenario(name: str) -> dict:
     return sc
 
 
+def memory_above(folder: str) -> str:
+    """Return the first CLAUDE.md / CLAUDE.local.md in folder or any parent (they load by walk-up)."""
+    probe = os.path.abspath(folder)
+    while True:
+        for name in ("CLAUDE.md", "CLAUDE.local.md"):
+            if os.path.isfile(os.path.join(probe, name)):
+                return os.path.join(probe, name)
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            return ""
+        probe = parent
+
+
 def make_project(sc: dict, lab: str, tag: str) -> str:
     lab = os.path.abspath(lab)
-    if lab == FORBIDDEN_LAB_PARENT or lab.startswith(FORBIDDEN_LAB_PARENT + os.sep):
-        raise SystemExit("lab folder must be outside the hackathon workspace: " + lab)
+    leak = memory_above(lab)
+    if leak:
+        raise SystemExit("lab folder must have no CLAUDE.md above it (it would load into every run): " + leak)
     proj = os.path.join(lab, "{}-{}".format(sc["name"], tag))
     src = os.path.join(TESTS, "fixtures", sc.get("fixture", "basic"))
     shutil.copytree(src, proj)
