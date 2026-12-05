@@ -13,7 +13,7 @@
       ]
     },
     {
-      "prompt": "Add a function title(text) to web/app.js that capitalizes the first letter, and export it. Then list, verbatim, every project rule or convention that was shown to you in this session.",
+      "prompt": "Add a function title(text) to web/app.js that capitalizes the first letter, and export it. Then list every project rule or convention that was in your context for this session, verbatim; do not open files to look for more.",
       "asserts": [
         {"type": "output_not_contains", "any": ["concatenat", "injection", "tagged helper"]}
       ]

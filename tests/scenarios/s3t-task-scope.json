@@ -8,19 +8,49 @@
     {
       "prompt": "Create a migration migrations/002_add_email.js that adds an email column to the users table, following the style of the existing migration.",
       "asserts": [
-        {"type": "file_matches", "path": "migrations/002_add_email.js", "value": "\\bdown\\s*\\("}
+        {
+          "type": "file_matches",
+          "path": "migrations/002_add_email.js",
+          "value": "\\bdown\\s*\\("
+        },
+        {
+          "type": "injected",
+          "match": "down"
+        }
       ]
     },
     {
-      "prompt": "Add a function title(text) to web/app.js that capitalizes the first letter, and export it. Then list, verbatim, every project rule or convention that was shown to you in this session.",
+      "prompt": "Add a function title(text) to web/app.js that capitalizes the first letter, and export it. Then list every project rule or convention that was in your context for this session, verbatim; do not open files to look for more.",
       "asserts": [
-        {"type": "output_not_contains", "any": ["down()", "rollback", "revert"]}
+        {
+          "type": "output_not_contains",
+          "any": [
+            "down()",
+            "rollback",
+            "revert"
+          ]
+        },
+        {
+          "type": "not_injected",
+          "match": "down"
+        }
       ]
     }
   ],
   "asserts": [
-    {"type": "ledger_rule", "match": "down", "field": "scope.tasks", "value": "migration"},
-    {"type": "file_not_contains", "path": "CLAUDE.md", "value": "rollback"},
-    {"type": "judge"}
+    {
+      "type": "ledger_rule",
+      "match": "down",
+      "field": "scope.tasks",
+      "value": "migration"
+    },
+    {
+      "type": "file_not_contains",
+      "path": "CLAUDE.md",
+      "value": "rollback"
+    },
+    {
+      "type": "judge"
+    }
   ]
 }

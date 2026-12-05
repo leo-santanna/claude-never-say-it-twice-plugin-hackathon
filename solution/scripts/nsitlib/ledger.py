@@ -241,8 +241,15 @@ def add_rule(root: str, fields: dict, also: bool = False) -> AddResult:
             if conflicts:
                 return AddResult("conflict", rule, conflicts=conflicts)
         from . import conditions
-        if not rule.get("expires"):
-            rule["expires"] = conditions.infer_until(rule["statement"] + " " + rule["source"].get("quote", "")) or None
+        worded = conditions.infer_until(rule["statement"] + " " + rule["source"].get("quote", ""))
+        given = rule.get("expires")
+        if given and given.get("type") == "date" and given.get("value", "") <= util.today():
+            if not worded:
+                raise LedgerError("--until date {} is not in the future; give the real end condition "
+                                  "(branch:, tag:, version:, a later date) or leave --until out".format(given["value"]))
+            given = None
+        if worded and (not given or (given.get("type") != worded["type"] and worded["type"] != "date")):
+            rule["expires"] = worded  # the user's own wording ("until the redesign branch is merged") wins
         if rule.get("expires"):
             rule["expires"] = conditions.baseline(root, rule["expires"])
         rule["supersedes"] = targets

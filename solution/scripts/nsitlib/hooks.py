@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 
@@ -161,11 +162,12 @@ def _injected(out: dict) -> str:
     return ((out.get("hookSpecificOutput") or {}).get("additionalContext", "")) or out.get("reason", "")
 
 
-def _metrics(root: str, event: str, ms: float, out: dict) -> None:
+def _metrics(root: str, event: str, ms: float, out: dict, session: str = "") -> None:
     if os.environ.get("NSIT_METRICS") != "1":
         return
     ctx = _injected(out)
-    rec = {"t": util.now_iso(), "event": event, "ms": round(ms, 2), "blocked": (out or {}).get("decision") == "block",
+    rec = {"t": util.now_iso(), "event": event, "session": session, "ms": round(ms, 2),
+           "blocked": (out or {}).get("decision") == "block", "rules": sorted(set(re.findall(r"\[(r\d{4})\]", ctx))),
            "injected_chars": len(ctx), "injected_tokens": util.approx_tokens(ctx) if ctx else 0}
     try:
         os.makedirs(util.nsit_path(root), exist_ok=True)
@@ -207,5 +209,5 @@ def run(event: str, stdin=None, stdout=None) -> int:
     if out:
         stdout.write(json.dumps(out))
         stdout.flush()
-    _metrics(root, event, (time.perf_counter() - start) * 1000.0, out)
+    _metrics(root, event, (time.perf_counter() - start) * 1000.0, out, payload.get("session_id") or "")
     return 0

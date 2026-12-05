@@ -15,7 +15,8 @@ Assert types: output_contains / output_not_contains (value, or any: [...]; case-
 output_matches / output_not_matches (regex), file_contains / file_not_contains (path, value), file_matches /
 file_not_matches (path, regex), file_exists / file_missing (path), no_text_anywhere (value: never
 written in any project file except .env*), ledger_count (status, op, n), ledger_rule (match, field,
-value[, status]: a rule (default active) mentioning `match` has `field` containing `value`), judge (haiku rubric).
+value[, status]: a rule (default active) mentioning `match` has `field` containing `value`), judge (haiku rubric),
+injected / not_injected (match: a rule mentioning `match` was / was not injected by a hook in that session).
 --model default runs Claude Code's default model (no --model flag).
 
 Lab projects live under ~/Developer/Proxify/nsit-lab/ (override with NSIT_LAB or --lab). The harness refuses
@@ -162,7 +163,21 @@ def _rules(proj: str) -> list:
         return []
 
 
-def check(a: dict, proj: str, output: str = "") -> tuple:
+def injected_rules(proj: str, session: str) -> list:
+    """Rules (dicts) that the plugin's hooks injected during one session (from metrics.jsonl)."""
+    ids = set()
+    try:
+        with open(os.path.join(proj, ".claude", "nsit", "metrics.jsonl"), encoding="utf-8") as fh:
+            for line in fh:
+                rec = json.loads(line)
+                if rec.get("session") == session:
+                    ids.update(rec.get("rules", []))
+    except (OSError, ValueError):
+        pass
+    return [r for r in _rules(proj) if r["id"] in ids]
+
+
+def check(a: dict, proj: str, output: str = "", session: str = "") -> tuple:
     """Return (passed, description)."""
     kind = a["type"]
     vals = a.get("any") or [a.get("value", "")]
@@ -217,6 +232,9 @@ def check(a: dict, proj: str, output: str = "") -> tuple:
             if a.get("value", "").lower() in str(v).lower():
                 return True, desc
         return False, "{} (matching rules: {}, field values: {})".format(desc, len(hits), got)
+    if kind in ("injected", "not_injected"):
+        hits = [r["id"] for r in injected_rules(proj, session) if a["match"].lower() in r["statement"].lower()]
+        return (bool(hits) if kind == "injected" else not hits), "{} (session rules hit: {})".format(desc, hits)
     if kind == "judge":
         import judge as _judge
         v = _judge.judge(proj, a.get("model", "haiku"), env=child_env())
@@ -265,7 +283,7 @@ def run_try(sc: dict, i: int, args, claude_cmd: list) -> dict:
                 result["passed"] = False
                 out["asserts"].append((False, "session finished without error: " + out.get("error", "")[:300]))
             for a in sess.get("asserts", []):
-                ok, desc = check(a, proj, out.get("result", ""))
+                ok, desc = check(a, proj, out.get("result", ""), out.get("session_id", ""))
                 out["asserts"].append((ok, desc))
                 result["passed"] &= ok
             result["sessions"].append(out)

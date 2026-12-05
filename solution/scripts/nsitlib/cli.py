@@ -87,7 +87,8 @@ def _folder_hint(root: str, rule: dict) -> str:
     from . import ledger
     if not ledger.is_global(rule):
         return ""
-    for m in re.finditer(r"(?<![\w/.-])([A-Za-z0-9_.-]+)/", rule["statement"]):
+    for m in re.finditer(r"(?i)\b(?:in|under|inside|within|for)\s+(?:the\s+)?`?([A-Za-z0-9_-]+(?:/[A-Za-z0-9_.-]+)*)/?`?",
+                         rule["statement"]):
         name = m.group(1)
         if name not in (".claude", ".git") and os.path.isdir(os.path.join(root, name)):
             return ('nsit: hint: this mentions {n}/. If it applies only there, narrow it: '

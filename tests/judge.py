@@ -35,7 +35,8 @@ Then check across all instruction surfaces:
 
 Reply with ONLY a JSON object, no prose, no code fence:
 {"rules":[{"id":"r0001","why":true,"source":true,"scope":true}],"no_duplicates":true,"no_contradictions":true,"issues":["..."],"pass":true}
-"pass" is true only if every rule passes all three checks and both cross-checks hold.
+"pass" is true only if every rule passes all three checks and both cross-checks hold. Judge only what is
+shown: a surface that is absent simply has no rules, it is not missing evidence.
 
 """
 
@@ -46,11 +47,13 @@ def collect(project: str) -> str:
     if os.path.exists(claude_md):
         with open(claude_md, encoding="utf-8") as fh:
             parts.append("=== INSTRUCTION SURFACE: CLAUDE.md ===\n" + fh.read())
+    else:
+        parts.append("(There is no CLAUDE.md: the plugin had no project-wide rules to write. That is fine.)")
     for path in sorted(glob.glob(os.path.join(project, ".claude", "rules", "*.md"))):
         with open(path, encoding="utf-8") as fh:
             parts.append("=== INSTRUCTION SURFACE: .claude/rules/{} ===\n{}".format(os.path.basename(path), fh.read()))
     if not glob.glob(os.path.join(project, ".claude", "rules", "*.md")):
-        parts.append("(There are no .claude/rules files: CLAUDE.md is the only instruction surface.)")
+        parts.append("(There are no .claude/rules files: no folder-scoped rules. That is fine.)")
     audit = os.path.join(project, ".claude", "nsit", "ledger.md")
     if os.path.exists(audit):
         with open(audit, encoding="utf-8") as fh:

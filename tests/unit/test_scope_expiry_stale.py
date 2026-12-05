@@ -111,8 +111,11 @@ class UntilTests(ProjectCase):
 
     def test_session_start_ends_rule_once_and_removes_line(self):
         nsit("add", "--statement", "Keep the v1 endpoints.", "--why", "Mobile app still uses them.",
-             "--until", "date:2000-01-01")
+             "--until", "date:2999-01-01")
         self.assertIn("Keep the v1 endpoints.", self.read("CLAUDE.md"))
+        data = ledger.load(self.root)
+        data["rules"][0]["expires"]["value"] = "2000-01-01"  # time passes
+        ledger.save(self.root, data)
         first = ctx(hook("SessionStart", {"cwd": self.root}))
         self.assertIn("have ENDED", first)
         self.assertIn("the date 2000-01-01 has passed", first)
@@ -244,3 +247,25 @@ class InferAndStrengthTests(ProjectCase):
         self.assertEqual(detect.signal_strength(
             "Then list, verbatim, every project rule or convention that was shown to you in this session."), "")
         self.assertEqual(detect.signal_strength("Answer in one sentence without using any tools."), "")
+
+
+class UntilValidationAndHintTests(ProjectCase):
+    def test_past_or_today_date_rejected_without_wording(self):
+        with self.assertRaises(ledger.LedgerError):
+            ledger.add_rule(self.root, sample_rule(expires={"type": "date", "value": "2000-01-01"}))
+
+    def test_wording_beats_wrong_explicit_date(self):
+        r = ledger.add_rule(self.root, sample_rule(
+            statement="Put new UI strings in src/strings-legacy.json.",
+            source={"who": "user", "quote": "Until the redesign branch is merged, put new UI strings there."},
+            expires={"type": "date", "value": "2000-01-01"})).rule
+        self.assertEqual((r["expires"]["type"], r["expires"]["value"]), ("branch_merged", "redesign"))
+
+    def test_hint_only_for_folders_not_files(self):
+        for d in ("src/db", "web"):
+            os.makedirs(os.path.join(self.root, d))
+        self.write("src/strings-legacy.json", "{}")
+        p = nsit("add", "--statement", "Put new UI strings in src/strings-legacy.json.", "--why", "Loader.")
+        self.assertNotIn("hint:", p.stdout)
+        p = nsit("add", "--statement", "In src/db build SQL only with the sql tag.", "--why", "Injection.", "--also")
+        self.assertIn('--paths "src/db/**"', p.stdout)

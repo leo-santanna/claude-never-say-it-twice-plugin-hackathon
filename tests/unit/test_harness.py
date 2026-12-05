@@ -73,6 +73,15 @@ class HarnessTests(unittest.TestCase):
             ({"type": "no_text_anywhere", "value": "secretvalue"}, "", True),
             ({"type": "ledger_count", "op": "==", "n": 0}, "", True),
         ]
+        os.makedirs(os.path.join(proj, ".claude", "nsit"))
+        with open(os.path.join(proj, ".claude", "nsit", "ledger.json"), "w") as fh:
+            fh.write('{"rules": [{"id": "r0001", "statement": "Migrations need down()", "status": "active"}]}')
+        with open(os.path.join(proj, ".claude", "nsit", "metrics.jsonl"), "w") as fh:
+            fh.write('{"session": "s2", "rules": ["r0001"]}\n{"session": "s3", "rules": []}\n')
+        self.assertTrue(harness.check({"type": "injected", "match": "down"}, proj, "", "s2")[0])
+        self.assertTrue(harness.check({"type": "not_injected", "match": "down"}, proj, "", "s3")[0])
+        self.assertFalse(harness.check({"type": "not_injected", "match": "down"}, proj, "", "s2")[0])
+        os.remove(os.path.join(proj, ".claude", "nsit", "ledger.json"))
         for a, out, expected in cases:
             ok, desc = harness.check(a, proj, out)
             self.assertEqual(ok, expected, desc)
