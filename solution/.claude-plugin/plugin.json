@@ -4,5 +4,6 @@
   "description": "Project memory for Claude Code: remembers decisions with why, who and when, keeps them short, scoped and current.",
   "author": {
     "name": "Leo Sant'Anna"
-  }
+  },
+  "license": "MIT"
 }
