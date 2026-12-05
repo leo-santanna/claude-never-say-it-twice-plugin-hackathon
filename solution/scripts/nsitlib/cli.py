@@ -4,6 +4,7 @@
   nsit.py add --statement ... --why ... --who ... [--quote ..] [--paths a,b] [--topic t]
   nsit.py add --json '<rule json>'   (or --json - to read stdin)
          [--supersedes r0001] [--also]      exit 3 = related rules exist, say which applies
+  nsit.py edit <id> [--paths ..] [--tasks ..] [--commands ..] [--until ..] [--topic ..]
   nsit.py skip                    the flagged message held no durable rule (clears the Stop check)
   nsit.py list [--all] [--json]
   nsit.py render
@@ -36,8 +37,16 @@ def _cmd_add(args) -> int:
         fields = {
             "statement": args.statement, "why": args.why, "topic": args.topic,
             "source": {"who": args.who, "quote": args.quote, "when": args.when},
-            "scope": {"paths": args.paths}, "supersedes": args.supersedes,
+            "scope": {"paths": args.paths, "tasks": args.tasks, "commands": args.commands},
+            "supersedes": args.supersedes,
         }
+        if args.until:
+            from . import conditions
+            try:
+                fields["expires"] = conditions.parse_until(args.until)
+            except ValueError as exc:
+                print("nsit: rule not saved: {}".format(exc), file=sys.stderr)
+                return 2
     root = util.project_root(args.project)
     try:
         res = ledger.add_rule(root, fields, also=args.also)
@@ -61,8 +70,57 @@ def _cmd_add(args) -> int:
     print("nsit: saved {}: {}".format(r["id"], render.rule_line(r)[2:]))
     if res.replaced:
         print("nsit: replaced {} (kept in the audit log as superseded)".format(", ".join(res.replaced)))
-    where = ".claude/rules/ (folders: {})".format(", ".join(r["scope"]["paths"])) if r["scope"]["paths"] else "CLAUDE.md"
-    print("nsit: it is now in {} for future sessions; apply it from now on in this session too.".format(where))
+    print("nsit: scope: {}. Apply it from now on in this session too.".format(render.scope_text(r)))
+    if (r.get("expires") or {}).get("inferred"):
+        print("nsit: end condition taken from the wording: until {} (it will end by itself; change with: edit {} "
+              "--until ...)".format(render.until_text(r["expires"]), r["id"]))
+    hint = _folder_hint(root, r)
+    if hint:
+        print(hint)
+    return 0
+
+
+def _folder_hint(root: str, rule: dict) -> str:
+    """A project-wide rule that names a top-level folder may belong to that folder only."""
+    import os
+    import re
+    from . import ledger
+    if not ledger.is_global(rule):
+        return ""
+    for m in re.finditer(r"(?<![\w/.-])([A-Za-z0-9_.-]+)/", rule["statement"]):
+        name = m.group(1)
+        if name not in (".claude", ".git") and os.path.isdir(os.path.join(root, name)):
+            return ('nsit: hint: this mentions {n}/. If it applies only there, narrow it: '
+                    '{c} edit {i} --paths "{n}/**"').format(n=name, i=rule["id"], c=_self())
+    return ""
+
+
+def _self() -> str:
+    import os
+    return 'python3 "{}"'.format(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "nsit.py"))
+
+
+def _cmd_edit(args) -> int:
+    from . import conditions, ledger, render
+    changes = {}
+    for key in ("paths", "tasks", "commands", "topic"):
+        val = getattr(args, key)
+        if val is not None:
+            changes[key] = val
+    if args.until is not None:
+        try:
+            changes["expires"] = conditions.parse_until(args.until) if args.until else None
+        except ValueError as exc:
+            print("nsit: not changed: {}".format(exc), file=sys.stderr)
+            return 2
+    root = util.project_root(args.project)
+    try:
+        r = ledger.edit_rule(root, args.id, changes)
+    except ledger.LedgerError as exc:
+        print("nsit: not changed: {}".format(exc), file=sys.stderr)
+        return 2
+    render.render(root)
+    print("nsit: updated {}: {} Scope: {}.".format(r["id"], r["statement"], render.scope_text(r)))
     return 0
 
 
@@ -114,9 +172,17 @@ def main(argv=None) -> int:
     a.add_argument("--when")
     a.add_argument("--paths", default="")
     a.add_argument("--topic", default="")
+    a.add_argument("--tasks", default="", help="task keywords: shown when a prompt mentions them")
+    a.add_argument("--commands", default="", help="command patterns: shown before a matching shell command")
+    a.add_argument("--until", default="", help="branch:<b> | tag:<t> | version:<x.y.z> | date:<YYYY-MM-DD> | file:<p>")
     a.add_argument("--supersedes", default="", help="comma-separated ids this rule replaces")
     a.add_argument("--also", action="store_true", help="related rules exist but both apply")
     a.set_defaults(fn=_cmd_add)
+    e = sub.add_parser("edit", help="change a rule's scope, end condition or topic")
+    e.add_argument("id")
+    for key in ("paths", "tasks", "commands", "topic", "until"):
+        e.add_argument("--" + key, default=None)
+    e.set_defaults(fn=_cmd_edit)
     sub.add_parser("skip", help="the last flagged message held no durable rule").set_defaults(fn=_cmd_skip)
     ls = sub.add_parser("list")
     ls.add_argument("--all", action="store_true")

@@ -17,7 +17,7 @@ from . import util
 LEDGER_FILE = "ledger.json"
 VERSION = 1
 STATUSES = ("active", "expired", "stale", "superseded")
-EXPIRY_TYPES = ("date", "branch_merged", "tag", "file_exists", "manual")
+EXPIRY_TYPES = ("date", "branch_merged", "tag", "version", "file_exists", "manual")
 ENFORCE_MODES = ("remind", "block")
 
 
@@ -74,6 +74,11 @@ def normalize(fields: dict, rule_id: str) -> dict:
     if not (src.get("who") or "").strip():
         raise LedgerError("a rule needs source.who (who said it)")
     scope = dict(fields.get("scope") or {})
+    scope = {"paths": _as_list(scope.get("paths")), "tasks": _as_list(scope.get("tasks")),
+             "commands": _as_list(scope.get("commands"))}
+    if scope["paths"] and (scope["tasks"] or scope["commands"]):
+        raise LedgerError("a rule is scoped either to folders (--paths) or to a task/command (--tasks/--commands), "
+                          "not both: record two rules if needed")
     expires = fields.get("expires") or None
     if expires:
         expires = dict(expires)
@@ -101,7 +106,7 @@ def normalize(fields: dict, rule_id: str) -> dict:
             "session": src.get("session") or os.environ.get("CLAUDE_CODE_SESSION_ID", ""),
             "quote": (src.get("quote") or "").strip(),
         },
-        "scope": {"paths": _as_list(scope.get("paths")), "tasks": _as_list(scope.get("tasks"))},
+        "scope": scope,
         "expires": expires,
         "anchors": {
             "paths": _as_list(anchors.get("paths")),
@@ -135,7 +140,8 @@ def keywords(text: str) -> set:
 
 
 def _scope_key(rule: dict) -> tuple:
-    return tuple(sorted((rule.get("scope") or {}).get("paths") or []))
+    sc = rule.get("scope") or {}
+    return tuple(tuple(sorted(sc.get(k) or [])) for k in ("paths", "tasks", "commands"))
 
 
 def _norm(text: str) -> str:
@@ -234,6 +240,11 @@ def add_rule(root: str, fields: dict, also: bool = False) -> AddResult:
             conflicts = related(data, rule["statement"] + " " + rule["topic"])
             if conflicts:
                 return AddResult("conflict", rule, conflicts=conflicts)
+        from . import conditions
+        if not rule.get("expires"):
+            rule["expires"] = conditions.infer_until(rule["statement"] + " " + rule["source"].get("quote", "")) or None
+        if rule.get("expires"):
+            rule["expires"] = conditions.baseline(root, rule["expires"])
         rule["supersedes"] = targets
         replaced = _supersede(data, targets, rule)
         data["rules"].append(rule)
@@ -247,5 +258,71 @@ def active(data: dict) -> list:
     return [r for r in data.get("rules", []) if r.get("status") == "active"]
 
 
+def kind(rule: dict) -> str:
+    """Which surface carries the rule: global (CLAUDE.md), path (.claude/rules), task/command (hooks)."""
+    sc = rule.get("scope") or {}
+    if sc.get("paths"):
+        return "path"
+    if sc.get("tasks"):
+        return "task"
+    if sc.get("commands"):
+        return "command"
+    return "global"
+
+
 def is_global(rule: dict) -> bool:
-    return not (rule.get("scope") or {}).get("paths")
+    return kind(rule) == "global"
+
+
+def _match_any(patterns: list, text: str) -> bool:
+    low = " ".join((text or "").lower().split())
+    for p in patterns:
+        p = (p or "").strip()
+        if not p:
+            continue
+        if len(p) > 2 and p.startswith("/") and p.endswith("/"):
+            try:
+                if re.search(p[1:-1], text or "", re.I):
+                    return True
+            except re.error:
+                continue
+        elif re.search(r"(?<![a-z0-9])" + re.escape(" ".join(p.lower().split())), low):
+            return True
+    return False
+
+
+def task_rules(data: dict, prompt: str) -> list:
+    """Active task-scoped rules whose task keywords appear in the prompt (prefix match: migration~migrations)."""
+    return [r for r in active(data) if kind(r) == "task" and _match_any(r["scope"]["tasks"], prompt)]
+
+
+def command_rules(data: dict, command: str) -> list:
+    """Active command-scoped rules whose pattern matches a shell command (substring or /regex/)."""
+    return [r for r in active(data) if kind(r) == "command" and _match_any(r["scope"]["commands"], command)]
+
+
+def edit_rule(root: str, rule_id: str, changes: dict) -> dict:
+    """Change scope/expiry/topic of an active rule in place (e.g. narrow a rule to its folder)."""
+    from . import conditions
+    with util.locked(root):
+        data = load(root)
+        rule = next((r for r in data["rules"] if r["id"] == rule_id), None)
+        if rule is None:
+            raise LedgerError("no rule {}".format(rule_id))
+        fields = {k: rule[k] for k in ("statement", "why", "topic", "source", "scope", "expires", "anchors",
+                                       "enforce", "supersedes")}
+        for key in ("paths", "tasks", "commands"):
+            if key in changes:
+                fields["scope"] = dict(fields["scope"], **{key: changes[key]})
+        if "expires" in changes:
+            fields["expires"] = changes["expires"] or None
+        if "topic" in changes:
+            fields["topic"] = changes["topic"]
+        new = normalize(_redact.redact_obj(fields, root), rule_id)
+        if new.get("expires") and new["expires"] != rule.get("expires"):
+            new["expires"] = conditions.baseline(root, new["expires"])
+        for k in ("scope", "expires", "topic"):
+            rule[k] = new[k]
+        rule["updated"] = util.now_iso()
+        save(root, data)
+    return rule

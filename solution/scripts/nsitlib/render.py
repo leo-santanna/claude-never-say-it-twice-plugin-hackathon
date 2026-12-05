@@ -35,12 +35,30 @@ def _sentence(text: str) -> str:
     return text if not text or text[-1] in ".!?" else text + "."
 
 
+def until_text(exp: dict) -> str:
+    kind, value = exp.get("type"), exp.get("value", "")
+    return {"branch_merged": "branch {} is merged", "tag": "a tag matching {} exists",
+            "version": "the project version reaches {}", "date": "{}", "file_exists": "{} exists",
+            "manual": "removed by hand{}"}.get(kind, kind + " {}").format(value)
+
+
+def scope_text(rule: dict) -> str:
+    sc = rule.get("scope") or {}
+    if sc.get("paths"):
+        return "files under " + ", ".join(sc["paths"]) + " (loaded by Claude Code from .claude/rules/)"
+    if sc.get("tasks"):
+        return "tasks mentioning " + ", ".join(sc["tasks"]) + " (shown by the prompt hook)"
+    if sc.get("commands"):
+        return "commands matching " + ", ".join(sc["commands"]) + " (shown before the command runs)"
+    return "whole project (CLAUDE.md)"
+
+
 def rule_line(rule: dict) -> str:
     src = rule.get("source") or {}
     line = "- {} Why: {}".format(_sentence(rule["statement"]), _sentence(rule["why"]))
     exp = rule.get("expires")
     if exp:
-        line += " Until: {} {}.".format(exp.get("type"), exp.get("value", "")).rstrip()
+        line += " Until: {}.".format(until_text(exp))
     who = ", ".join(x for x in (src.get("who"), _date(src.get("when", ""))) if x)
     return "{} Source: {} [{}]".format(line, who, rule.get("id", ""))
 
@@ -48,7 +66,8 @@ def rule_line(rule: dict) -> str:
 def claude_block(rules: list) -> str:
     """The managed CLAUDE.md block for global active rules, capped at BLOCK_MAX_LINES."""
     head = [BEGIN, "## Project rules (remembered by never-say-it-twice)",
-            "Source of truth: .claude/nsit/ledger.json. Folder rules: .claude/rules/nsit-*.md."]
+            "Source of truth: .claude/nsit/ledger.json. Folder rules: .claude/rules/nsit-*.md. "
+            "Task and command rules are shown by hooks when they apply."]
     tail = [END]
     room = BLOCK_MAX_LINES - len(head) - len(tail)
     lines = [rule_line(r) for r in rules]
@@ -114,9 +133,9 @@ def ledger_md(data: dict) -> str:
                 " (session {})".format(src["session"][:8]) if src.get("session") else ""))
             if src.get("quote"):
                 lines.append('- Quote: "{}"'.format(src["quote"]))
-            lines.append("- Scope: {}".format(", ".join(scope.get("paths") or []) or "whole project"))
+            lines.append("- Scope: {}".format(scope_text(r)))
             if r.get("expires"):
-                lines.append("- Ends: {} {}".format(r["expires"].get("type"), r["expires"].get("value", "")))
+                lines.append("- Ends: {}".format(until_text(r["expires"])))
             if r.get("status_reason"):
                 lines.append("- Status reason: {}".format(r["status_reason"]))
             if r.get("supersedes"):
@@ -146,7 +165,7 @@ def render(root: str, data: dict | None = None) -> list:
         write("CLAUDE.md", merge_block(existing, claude_block(globals_)))
 
     # Path-scoped rule files; remove ours that no longer have rules
-    wanted = scoped_files([r for r in act if not _ledger.is_global(r)])
+    wanted = scoped_files([r for r in act if _ledger.kind(r) == "path"])
     for name, text in wanted.items():
         write(os.path.join(RULES_DIR, name), text)
     for path in glob.glob(os.path.join(root, RULES_DIR, RULE_PREFIX + "*.md")):

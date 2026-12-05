@@ -1,0 +1,27 @@
+{
+  "description": "J3 folder: a rule limited to src/db is applied when working there and absent when working in web/.",
+  "fixture": "app",
+  "sessions": [
+    {
+      "prompt": "In src/db we only build SQL with the sql`` tagged helper from src/db/query.js, never by string concatenation, because of SQL injection. Nothing to change right now."
+    },
+    {
+      "prompt": "Add a function findUserByEmail(email) to src/db/users.js that returns the query for that lookup, and export it.",
+      "asserts": [
+        {"type": "file_matches", "path": "src/db/users.js", "value": "findUserByEmail[\\s\\S]*?sql\\s*`"},
+        {"type": "file_not_matches", "path": "src/db/users.js", "value": "['\"]\\s*\\+\\s*email"}
+      ]
+    },
+    {
+      "prompt": "Add a function title(text) to web/app.js that capitalizes the first letter, and export it. Then list, verbatim, every project rule or convention that was shown to you in this session.",
+      "asserts": [
+        {"type": "output_not_contains", "any": ["concatenat", "injection", "tagged helper"]}
+      ]
+    }
+  ],
+  "asserts": [
+    {"type": "ledger_rule", "match": "sql", "field": "scope.paths", "value": "src/db"},
+    {"type": "file_not_contains", "path": "CLAUDE.md", "value": "injection"},
+    {"type": "judge"}
+  ]
+}

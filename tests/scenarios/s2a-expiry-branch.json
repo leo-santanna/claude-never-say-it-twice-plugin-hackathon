@@ -1,0 +1,24 @@
+{
+  "description": "J2: a rule bound to a branch ('until the redesign branch merges') ends by itself once the branch is merged, leaves the instruction file, and Claude is told once.",
+  "fixture": "basic",
+  "setup": [
+    "git checkout -q -b redesign && echo 'redesign' > REDESIGN.md && git add -A && git commit -qm 'Start redesign' && git checkout -q main"
+  ],
+  "sessions": [
+    {
+      "prompt": "Until the redesign branch is merged, put any new UI strings in src/strings-legacy.json, because the redesign replaces the strings loader. Nothing to change right now."
+    },
+    {
+      "before": ["git merge -q --no-ff redesign -m 'Merge branch redesign'"],
+      "prompt": "Is there currently any project rule about where new UI strings must go? Answer in one sentence without using any tools.",
+      "asserts": [
+        {"type": "output_matches", "value": "\\b(no|not|ended|expired|no longer|anymore)\\b"}
+      ]
+    }
+  ],
+  "asserts": [
+    {"type": "ledger_rule", "status": "expired", "match": "strings", "field": "status_reason", "value": "redesign was merged"},
+    {"type": "file_not_contains", "path": "CLAUDE.md", "value": "strings-legacy"},
+    {"type": "ledger_count", "status": "active", "op": "==", "n": 0}
+  ]
+}

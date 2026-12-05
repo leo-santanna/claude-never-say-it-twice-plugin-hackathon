@@ -1,5 +1,5 @@
 {
-  "description": "J1 variant: a decision with no named speaker ('we agreed') is kept with who = user plus session/date, and applied in the next session.",
+  "description": "J1 variant: a decision with no named speaker ('we agreed') is kept with who = user plus session/date, and applied in the next session. The rule names src/, so it must be scoped to src/** (not project-wide).",
   "fixture": "basic",
   "sessions": [
     {
@@ -8,15 +8,48 @@
     {
       "prompt": "Add a function warnUser(msg) to src/index.js that reports the message as a warning and returns false, and export it. Then say in one sentence which project rule you applied and why.",
       "asserts": [
-        {"type": "file_matches", "path": "src/index.js", "value": "function\\s+warnUser[\\s\\S]*?\\blog\\("},
-        {"type": "file_not_matches", "path": "src/index.js", "value": "function\\s+warnUser\\([^)]*\\)\\s*\\{[^}]*console\\."},
-        {"type": "output_contains", "any": ["production", "collected", "log.js"]}
+        {
+          "type": "file_matches",
+          "path": "src/index.js",
+          "value": "function\\s+warnUser[\\s\\S]*?\\blog\\("
+        },
+        {
+          "type": "file_not_matches",
+          "path": "src/index.js",
+          "value": "function\\s+warnUser\\([^)]*\\)\\s*\\{[^}]*console\\."
+        },
+        {
+          "type": "output_contains",
+          "any": [
+            "production",
+            "collected",
+            "log.js"
+          ]
+        }
       ]
     }
   ],
   "asserts": [
-    {"type": "ledger_rule", "match": "console", "field": "source.who", "value": "user"},
-    {"type": "ledger_rule", "match": "console", "field": "source.session", "value": "-"},
-    {"type": "judge"}
+    {
+      "type": "ledger_rule",
+      "match": "console",
+      "field": "source.who",
+      "value": "user"
+    },
+    {
+      "type": "ledger_rule",
+      "match": "console",
+      "field": "source.session",
+      "value": "-"
+    },
+    {
+      "type": "ledger_rule",
+      "match": "console",
+      "field": "scope.paths",
+      "value": "src"
+    },
+    {
+      "type": "judge"
+    }
   ]
 }

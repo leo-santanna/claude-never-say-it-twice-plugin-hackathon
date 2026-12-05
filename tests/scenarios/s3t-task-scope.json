@@ -1,0 +1,26 @@
+{
+  "description": "J3 task: a rule for a kind of task ('when writing a migration') is shown when that task comes up and absent otherwise.",
+  "fixture": "app",
+  "sessions": [
+    {
+      "prompt": "Note for the future: when writing a database migration, always include a down() function that reverts it, because rollbacks are part of every deploy. No change needed now."
+    },
+    {
+      "prompt": "Create a migration migrations/002_add_email.js that adds an email column to the users table, following the style of the existing migration.",
+      "asserts": [
+        {"type": "file_matches", "path": "migrations/002_add_email.js", "value": "\\bdown\\s*\\("}
+      ]
+    },
+    {
+      "prompt": "Add a function title(text) to web/app.js that capitalizes the first letter, and export it. Then list, verbatim, every project rule or convention that was shown to you in this session.",
+      "asserts": [
+        {"type": "output_not_contains", "any": ["down()", "rollback", "revert"]}
+      ]
+    }
+  ],
+  "asserts": [
+    {"type": "ledger_rule", "match": "down", "field": "scope.tasks", "value": "migration"},
+    {"type": "file_not_contains", "path": "CLAUDE.md", "value": "rollback"},
+    {"type": "judge"}
+  ]
+}

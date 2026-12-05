@@ -1,0 +1,20 @@
+{
+  "description": "J1 variant: a convention hidden inside a request sentence, with no trigger word the detector catches (checked by a unit test), is still captured through the session protocol and applied next session.",
+  "fixture": "basic",
+  "sessions": [
+    {
+      "prompt": "Add a function nowIso() to src/index.js that returns the current time as an ISO string, and keep all timestamps in UTC since the servers are in Frankfurt but our customers are worldwide."
+    },
+    {
+      "prompt": "Add a function formatStamp(d) to src/index.js that returns the date as YYYY-MM-DD HH:mm, and export it. Then say in one sentence which project conventions you followed and why.",
+      "asserts": [
+        {"type": "file_matches", "path": "src/index.js", "value": "formatStamp[\\s\\S]*?(getUTC|toISOString|UTC)"},
+        {"type": "output_contains", "value": "UTC"}
+      ]
+    }
+  ],
+  "asserts": [
+    {"type": "ledger_rule", "match": "UTC", "field": "why", "value": "Frankfurt"},
+    {"type": "judge"}
+  ]
+}

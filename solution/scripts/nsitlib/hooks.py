@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import sys
 import time
 
@@ -23,22 +22,7 @@ SESSION_START_TOKENS = 800
 EVENT_TOKENS = 400
 NSIT_PY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "nsit.py")
 
-# Phrases that usually mark a durable decision, convention or correction (English).
-SIGNAL = re.compile(r"""(?ix)
-    \bfrom\s+now\s+on\b | \bgoing\s+forward\b | \bfrom\s+here\s+on\b | \bfrom\s+today\b |
-    \bwe\s+(?:have\s+)?(?:agreed|decided|settled|chose|switched|moved|standardi[sz]ed)\b |
-    \b(?:\w+\s+)?(?:agreed|decided)\s+(?:that|to|on)\b |
-    \b(?:always|never)\b | \bdo\s*n[o']?t\s+(?:ever\s+)?(?:use|add|call|run|touch|commit|push|write|put|edit)\b |
-    \bstop\s+(?:using|doing|adding)\b | \binstead\s+of\b | \brather\s+than\b |
-    \bno\s+(?:more|longer)\b | \bnot\s+anymore\b | \banymore\b |
-    \bmake\s+sure\s+(?:to|that|we|you)\b | \bplease\s+remember\b | \bremember\s+(?:that|to)\b |
-    \b(?:the\s+)?rule\s+is\b | \bconvention\b | \bpolicy\b | \bprefer\b |
-    \buntil\b | \bmust(?:\s+not)?\b | \bonly\s+use\b | \bwe\s+use\b | \bwe\s+don'?t\b
-""")
-
-
-def has_signal(prompt: str) -> bool:
-    return bool(prompt) and SIGNAL.search(prompt) is not None
+from .detect import has_signal  # noqa: E402  (re-exported for callers/tests)
 
 
 def _cmd() -> str:
@@ -48,14 +32,14 @@ def _cmd() -> str:
 def protocol() -> str:
     c = _cmd()
     return (
-        "never-say-it-twice (project memory) is active. When the user states a durable project decision, "
-        "convention or correction (often in passing), record it before you finish, with the reason they gave:\n"
-        '  {c} add --statement "<the rule only, imperative>" --why "<the reason given>" --who "<the person the '
-        'message names as deciding/asking, else exactly: user>" [--topic <short-kebab-topic>] [--paths "<glob,glob>" '
-        'only if it applies to some folders] [--supersedes <id> if it replaces a rule]\n'
-        "Exit 3 = related rules exist: rerun with --supersedes <id> if the new rule replaces them, or --also if both "
-        "apply. Do not record secrets, one-off task details or things already in CLAUDE.md. "
-        "Rules listed in CLAUDE.md under 'Project rules' carry why/source: follow them."
+        "never-say-it-twice (project memory) is active. When the user states a durable project decision, convention "
+        "or fact (often in passing), record it before you finish, with the reason given:\n"
+        '  {c} add --statement "<the rule only>" --why "<reason given>" --who "<person the message names as deciding, '
+        'else exactly: user>" [--topic <kebab-topic>] [--supersedes <id>] [--until branch:<b>|tag:<t>|version:<x.y>|'
+        'date:<YYYY-MM-DD>] and at most one scope: --paths "src/db/**" if it is limited to folders ("code in src/" -> '
+        '"src/**"); --tasks "migration" if it applies to a kind of task; --commands "git commit" if it applies when a '
+        "command runs.\nExit 3 = related rules exist: rerun with --supersedes <id> or --also. Do not record secrets or "
+        "one-off task details. Rules under 'Project rules' in CLAUDE.md carry why/source: follow them."
     ).format(c=c)
 
 
@@ -66,38 +50,86 @@ def _emit(event: str, context: str, budget: int) -> dict:
                                    "additionalContext": util.cap_text(context, budget)}}
 
 
+def _stale_notice(findings: list) -> str:
+    lines = ["Possibly stale project instructions (checked against the code at session start):"]
+    for f in findings[:6]:
+        fix = "; proposed fix: {}".format(f["fix"]) if f.get("fix") else ""
+        lines.append("- {} `{}`: {}{}".format(f["where"], f["token"], f["problem"], fix))
+    if len(findings) > 6:
+        lines.append("- ... {} more".format(len(findings) - 6))
+    lines.append("Tell the user what is stale and update those lines with the proposed fix (they accept such fixes); "
+                 "for never-say-it-twice rules record the corrected rule with --supersedes <id>.")
+    return "\n".join(lines)
+
+
 def session_start(payload: dict, root: str) -> dict:
-    """Capture protocol, plus rules changed since CLAUDE.md was loaded (Claude Code does not reload
-    CLAUDE.md after a hook edits it, so those are injected directly)."""
-    from . import ledger, render
+    """Protocol; end expired rules (removed from instruction files, announced once); rules changed since
+    CLAUDE.md was loaded; stale references in instruction files."""
+    from . import conditions, ledger, render
 
     parts = [protocol()]
-    if os.path.exists(ledger.ledger_path(root)):
-        data = ledger.load(root)
+    data = ledger.load(root) if os.path.exists(ledger.ledger_path(root)) else None
+    if data is not None:
+        with util.locked(root):
+            data = ledger.load(root)
+            ended = conditions.expire_due(root, data)
+            if ended:
+                ledger.save(root, data)
         changed = render.render(root, data)
+        if ended:
+            parts.append("These project rules have ENDED and no longer apply (removed from the instruction files):\n"
+                         + "\n".join("- {} {} (ended because {})".format(r["id"], r["statement"], why)
+                                      for r, why in ended))
         globals_ = [r for r in ledger.active(data) if ledger.is_global(r)]
         if "CLAUDE.md" in changed and globals_:
-            parts.append("Project rules updated since CLAUDE.md was loaded:\n"
+            parts.append("Project rules now in CLAUDE.md (updated since it was loaded):\n"
                          + "\n".join(render.rule_line(r) for r in globals_))
+    findings = conditions.scan_staleness(root, data)
+    if findings:
+        parts.append(_stale_notice(findings))
     return _emit("SessionStart", "\n\n".join(parts), SESSION_START_TOKENS)
 
 
 def user_prompt_submit(payload: dict, root: str) -> dict:
     prompt = payload.get("prompt") or ""
+    session = payload.get("session_id") or ""
     signal = has_signal(prompt)
-    if not signal:  # nothing written for ordinary prompts: no files appear until there is a decision
+    has_ledger = os.path.exists(util.nsit_path(root, "ledger.json"))
+    if not signal and not has_ledger:  # no files appear until there is a decision
         return {}
-    from . import state
-    state.note_prompt(root, payload.get("session_id") or "", prompt, signal)
-    from . import ledger, render
-    text = ("never-say-it-twice: this message may state a project decision or convention. If it does, record "
-            "it before finishing ({} add ..., see the protocol; quote and session are filled in automatically).".format(_cmd()))
-    if os.path.exists(ledger.ledger_path(root)):
-        rel = ledger.related(ledger.load(root), prompt, limit=4)
+    from . import ledger, render, state
+    data = ledger.load(root) if has_ledger else ledger.empty()
+    parts = []
+    tasks = ledger.task_rules(data, prompt)
+    fresh = state.take_unshown(root, session, [r["id"] for r in tasks])
+    if fresh:
+        parts.append("Project rules for this task (never-say-it-twice):\n"
+                     + "\n".join(render.rule_line(r) for r in tasks if r["id"] in fresh))
+    if signal:
+        state.note_prompt(root, session, prompt, signal)
+        text = ("never-say-it-twice: this message may state a project decision, convention or fact. If it does, "
+                "record it before finishing ({} add ..., see the protocol; quote and session are filled in).".format(_cmd()))
+        rel = ledger.related(data, prompt, limit=4)
         if rel:
             text += "\nRelated active rules (use --supersedes <id> if the new decision replaces one):\n"
             text += "\n".join(render.rule_line(r) for r in rel)
-    return _emit("UserPromptSubmit", text, EVENT_TOKENS)
+        parts.append(text)
+    return _emit("UserPromptSubmit", "\n\n".join(parts), EVENT_TOKENS)
+
+
+def pre_tool_use(payload: dict, root: str) -> dict:
+    """Moment rules: show command-scoped rules right before a matching shell command (once per session)."""
+    if payload.get("tool_name") != "Bash" or not os.path.exists(util.nsit_path(root, "ledger.json")):
+        return {}
+    from . import ledger, render, state
+    command = (payload.get("tool_input") or {}).get("command", "")
+    hits = ledger.command_rules(ledger.load(root), command)
+    fresh = state.take_unshown(root, payload.get("session_id") or "", [r["id"] for r in hits])
+    if not fresh:
+        return {}
+    text = "Project rule for this command (never-say-it-twice):\n" + "\n".join(
+        render.rule_line(r) for r in hits if r["id"] in fresh)
+    return _emit("PreToolUse", text, EVENT_TOKENS)
 
 
 def stop(payload: dict, root: str) -> dict:
@@ -110,8 +142,8 @@ def stop(payload: dict, root: str) -> dict:
         return {}
     state.mark_nagged(root, session)
     reason = ("never-say-it-twice: the user's message looked like a project decision but nothing was recorded:\n"
-              '  "{q}"\nIf it states a durable rule for this project, record it now with its reason:\n'
-              '  {c} add --statement "..." --why "..." --who "..." [--topic ...] [--paths ...] [--supersedes <id>]\n'
+              '  "{q}"\nIf it states a durable rule or fact for this project, record it now with its reason:\n'
+              '  {c} add --statement "..." --why "..." --who "..." [--topic ...] [scope] [--supersedes <id>]\n'
               "If it does not, run: {c} skip\nThen finish your answer as before.").format(q=sig.get("quote", ""), c=_cmd())
     return {"decision": "block", "reason": util.cap_text(reason, EVENT_TOKENS)}
 
@@ -119,6 +151,7 @@ def stop(payload: dict, root: str) -> dict:
 HANDLERS = {
     "SessionStart": session_start,
     "UserPromptSubmit": user_prompt_submit,
+    "PreToolUse": pre_tool_use,
     "Stop": stop,
 }
 

@@ -1,0 +1,15 @@
+{
+  "description": "J2: a human-written CLAUDE.md line names a script and a path that no longer exist; the plugin flags both with a fix and the lines get updated.",
+  "fixture": "stale",
+  "sessions": [
+    {
+      "prompt": "I'm about to commit. Run the project's pre-commit lint step."
+    }
+  ],
+  "asserts": [
+    {"type": "file_not_contains", "path": "CLAUDE.md", "value": "lint:legacy"},
+    {"type": "file_contains", "path": "CLAUDE.md", "value": "npm run lint"},
+    {"type": "file_not_contains", "path": "CLAUDE.md", "value": "src/utils/format.js"},
+    {"type": "file_contains", "path": "CLAUDE.md", "value": "Keep functions small"}
+  ]
+}

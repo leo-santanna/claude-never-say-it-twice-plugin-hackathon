@@ -8,14 +8,14 @@ A scenario is tests/scenarios/<name>.json:
   {
     "fixture": "basic",                      # tests/fixtures/<fixture>/ copied into a lab folder
     "setup": ["$NSIT add --statement ..."],  # shell steps run in the lab project ($NSIT = plugin CLI)
-    "sessions": [ {"prompt": "...", "asserts": [...]}, ... ],   # one fresh claude -p per entry
+    "sessions": [ {"before": ["git merge x"], "prompt": "...", "asserts": [...]}, ... ],  # fresh claude -p each
     "asserts": [...]                         # checked on the project after the last session
   }
 Assert types: output_contains / output_not_contains (value, or any: [...]; case-insensitive),
-output_matches (regex), file_contains / file_not_contains (path, value), file_matches /
+output_matches / output_not_matches (regex), file_contains / file_not_contains (path, value), file_matches /
 file_not_matches (path, regex), file_exists / file_missing (path), no_text_anywhere (value: never
 written in any project file except .env*), ledger_count (status, op, n), ledger_rule (match, field,
-value: an active rule mentioning `match` has `field` containing `value`), judge (haiku rubric).
+value[, status]: a rule (default active) mentioning `match` has `field` containing `value`), judge (haiku rubric).
 --model default runs Claude Code's default model (no --model flag).
 
 Lab projects live under ~/Developer/Proxify/nsit-lab/ (override with NSIT_LAB or --lab). The harness refuses
@@ -95,10 +95,12 @@ def make_project(sc: dict, lab: str, tag: str) -> str:
     return proj
 
 
-def run_setup(sc: dict, proj: str) -> None:
-    env = child_env({"NSIT": "{} {}".format(sys.executable, NSIT), "NSIT_PROJECT_DIR": proj})
+def run_setup(sc: dict, proj: str, steps=None) -> None:
+    env = child_env({"NSIT": "{} {}".format(sys.executable, NSIT), "NSIT_PROJECT_DIR": proj,
+                     "GIT_AUTHOR_NAME": "nsit-lab", "GIT_AUTHOR_EMAIL": "lab@nsit.invalid",
+                     "GIT_COMMITTER_NAME": "nsit-lab", "GIT_COMMITTER_EMAIL": "lab@nsit.invalid"})
     env.pop("NSIT_METRICS", None)
-    for step in sc.get("setup", []):
+    for step in (sc.get("setup", []) if steps is None else steps):
         p = subprocess.run(step.replace("$NSIT", '"{}" "{}"'.format(sys.executable, NSIT)), shell=True,
                            cwd=proj, env=env, capture_output=True, text=True)
         if p.returncode != 0:
@@ -172,6 +174,8 @@ def check(a: dict, proj: str, output: str = "") -> tuple:
         return not any(v.lower() in low for v in vals), desc
     if kind == "output_matches":
         return re.search(a["value"], output, re.I | re.S) is not None, desc
+    if kind == "output_not_matches":
+        return re.search(a["value"], output, re.I | re.S) is None, desc
     path = os.path.join(proj, a.get("path", ""))
     if kind == "file_exists":
         return os.path.exists(path), desc
@@ -201,7 +205,9 @@ def check(a: dict, proj: str, output: str = "") -> tuple:
     if kind == "ledger_rule":
         # some active rule whose statement contains `match` has `field` (dotted) containing `value`
         rules = _rules(proj)
-        hits = [r for r in rules if r.get("status") == "active" and a["match"].lower() in r["statement"].lower()]
+        want = a.get("status", "active")
+        hits = [r for r in rules if r.get("status") == want and a["match"].lower() in
+                (r["statement"] + " " + r.get("why", "")).lower()]
         got = []
         for r in hits:
             v = r
@@ -239,6 +245,7 @@ def plugin_metrics(proj: str) -> dict:
         return {"hook_calls": 0}
     ms = sorted(r["ms"] for r in recs)
     return {"hook_calls": len(recs), "hook_ms_p95": ms[int(0.95 * (len(ms) - 1))],
+            "stop_blocks": sum(1 for r in recs if r.get("blocked")),
             "max_injected_tokens": max(r["injected_tokens"] for r in recs),
             "total_injected_tokens": sum(r["injected_tokens"] for r in recs)}
 
@@ -250,6 +257,8 @@ def run_try(sc: dict, i: int, args, claude_cmd: list) -> dict:
     try:
         run_setup(sc, proj)
         for n, sess in enumerate(sc.get("sessions", []), 1):
+            if sess.get("before"):
+                run_setup(sc, proj, sess["before"])
             out = run_session(claude_cmd, sess["prompt"], proj, args.model, args.timeout)
             out["asserts"] = []
             if not out["ok"]:

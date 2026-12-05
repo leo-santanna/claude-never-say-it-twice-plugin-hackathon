@@ -14,7 +14,7 @@ from . import util
 STATE_FILE = "state.json"
 IGNORE_FILE = ".gitignore"
 IGNORED = ("state.json", "metrics.jsonl", "errors.log", ".lock", ".nsit-*")
-QUOTE_CHARS = 240
+QUOTE_CHARS = 200
 MAX_SESSIONS = 20
 
 
@@ -48,11 +48,6 @@ def save(root: str, data: dict) -> None:
     util.atomic_write(_path(root), json.dumps(_redact.redact_obj(data, root), indent=1) + "\n")
 
 
-def excerpt(prompt: str) -> str:
-    text = " ".join((prompt or "").split())
-    return text if len(text) <= QUOTE_CHARS else text[: QUOTE_CHARS - 3].rstrip() + "..."
-
-
 def note_prompt(root: str, session: str, prompt: str, signal: bool) -> None:
     with util.locked(root):
         data = load(root)
@@ -61,7 +56,10 @@ def note_prompt(root: str, session: str, prompt: str, signal: bool) -> None:
         sess = data["sessions"].setdefault(session, {})
         sess["seen"] = now
         if signal:
-            sess.update({"signal_at": now, "quote": excerpt(_redact.redact(prompt, root)), "nagged": False})
+            from . import detect
+            quote = detect.decision_quote(_redact.redact(prompt, root), QUOTE_CHARS)
+            sess.update({"signal_at": now, "quote": quote, "nagged": False,
+                         "strength": detect.signal_strength(prompt)})
         save(root, data)
 
 
@@ -77,7 +75,7 @@ def pending(root: str, session: str) -> dict:
     """The session's signal if it is newer than the last ledger write and not yet nagged, else {}."""
     data = load(root)
     sess = data["sessions"].get(session) or {}
-    if not sess.get("signal_at") or sess.get("nagged"):
+    if not sess.get("signal_at") or sess.get("nagged") or sess.get("strength", "strong") != "strong":
         return {}
     if data.get("last_write", "") >= sess["signal_at"]:
         return {}
@@ -98,3 +96,18 @@ def latest_quote(root: str, session: str = "") -> tuple:
     data = load(root)
     sid = session if session in data["sessions"] else (session or data.get("current_session", ""))
     return sid, (data["sessions"].get(sid) or {}).get("quote", "")
+
+
+def take_unshown(root: str, session: str, ids: list) -> list:
+    """Return the ids not yet shown in this session and mark them shown (once per session per rule)."""
+    if not ids:
+        return []
+    with util.locked(root):
+        data = load(root)
+        sess = data["sessions"].setdefault(session, {"seen": util.now_iso()})
+        shown = set(sess.get("shown", []))
+        new = [i for i in ids if i not in shown]
+        if new:
+            sess["shown"] = sorted(shown | set(new))
+            save(root, data)
+    return new

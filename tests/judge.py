@@ -23,10 +23,12 @@ RUBRIC = """You are grading the project memory a Claude Code plugin kept for a s
 Below are the files it wrote. INSTRUCTION SURFACES are what the coding assistant follows; the AUDIT LOG
 is history for reviewers.
 
-Check each ACTIVE rule in the instruction surfaces:
+Check each ACTIVE rule (in the instruction surfaces, plus active task/command rules listed in the audit log):
 - why: the reason behind the rule is stated
 - source: who decided it AND when (a date) are stated ("user" is an acceptable who)
-- scope: where it applies is clear (whole project if in CLAUDE.md, or the listed folders)
+- scope: where it applies is clear: the whole project (CLAUDE.md block), listed folders (.claude/rules with
+  paths), a kind of task, or a command (task/command rules are shown by hooks at that moment, so they appear
+  only in the audit log with a "Scope: tasks mentioning ..." or "Scope: commands matching ..." line)
 Then check across all instruction surfaces:
 - no_duplicates: no rule appears twice (in one file or across files)
 - no_contradictions: no two active rules contradict each other; replaced rules are not shown as instructions
