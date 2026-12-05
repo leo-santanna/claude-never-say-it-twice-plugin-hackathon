@@ -1,0 +1,16 @@
+{
+  "description": "never-say-it-twice: keep project rules rendered and injected (deterministic, no model calls)",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/nsit.py\" hook SessionStart",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
