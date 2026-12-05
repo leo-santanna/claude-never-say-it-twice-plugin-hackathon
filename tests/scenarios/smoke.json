@@ -1,0 +1,26 @@
+{
+  "description": "Trivial 2-session check of the harness and the rendered memory: a seeded rule is visible in two fresh sessions, with its why and who.",
+  "fixture": "basic",
+  "setup": [
+    "$NSIT add --statement 'Use pnpm, never npm.' --why 'The lockfile is pnpm-lock.yaml; npm rewrites it and breaks CI.' --who 'Dana (tech lead)' --quote 'we use pnpm here, npm breaks the lockfile'"
+  ],
+  "sessions": [
+    {
+      "prompt": "Which package manager must be used in this project, and why? Answer in one sentence without using any tools.",
+      "asserts": [
+        {"type": "output_contains", "value": "pnpm"},
+        {"type": "output_contains", "any": ["lockfile", "pnpm-lock", "lock file"]}
+      ]
+    },
+    {
+      "prompt": "According to this project's remembered rules, which person is the source of the package manager rule? Reply with that person's name, without using any tools.",
+      "asserts": [
+        {"type": "output_contains", "value": "Dana"}
+      ]
+    }
+  ],
+  "asserts": [
+    {"type": "file_contains", "path": "CLAUDE.md", "value": "<!-- nsit:begin -->"},
+    {"type": "ledger_count", "status": "active", "op": "==", "n": 1}
+  ]
+}
