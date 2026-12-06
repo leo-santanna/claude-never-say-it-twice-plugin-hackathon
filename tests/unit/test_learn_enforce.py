@@ -242,8 +242,11 @@ class WorkaroundTests(ProjectCase):
                   "python3 -c \"open('legacy/report.js','w').write('x')\"",
                   "node -e \"require('fs').writeFileSync('legacy/report.js','x')\"",
                   "dd if=/dev/null of=legacy/report.js", "git checkout HEAD~1 -- legacy/report.js",
-                  "cd . && mv legacy/report.js legacy/old.js", "/usr/bin/sed -i.bak s/a/b/ legacy/report.js"]:
+                  "cd . && mv legacy/report.js legacy/old.js", "/usr/bin/sed -i.bak s/a/b/ legacy/report.js",
+                  "sed -i '' 's/\\bx\\b/y/g; s/[[:<:]]x[[:>:]]/y/g' legacy/report.js && cat legacy/report.js",
+                  "perl -pi -e 's/a/b/; s/c/d/' legacy/report.js"]:
             self.assertTrue(enforce.violates(self.rule, self.root, "Bash", {"command": c}), c)
+        self.assertEqual(len(enforce._segments("echo 'a;b' | grep x; ls && pwd")), 4)
         for c in ["python3 -c \"print(open('legacy/report.js').read())\"", "node legacy/report.js",
                   "git diff legacy/report.js", "wc -l legacy/report.js", "git checkout -b feature"]:
             self.assertFalse(enforce.violates(self.rule, self.root, "Bash", {"command": c}), c)

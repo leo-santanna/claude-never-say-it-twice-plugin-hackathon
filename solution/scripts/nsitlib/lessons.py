@@ -35,7 +35,8 @@ def looks_failed(output: str) -> bool:
 
 
 def _segs(cmd: str) -> list:
-    return [x.strip() for x in re.split(r"&&|\|\||[;|\n]", cmd or "") if x.strip()]
+    from .enforce import _segments
+    return [x.strip() for x in _segments(cmd)]
 
 
 def _core(cmd: str) -> str:

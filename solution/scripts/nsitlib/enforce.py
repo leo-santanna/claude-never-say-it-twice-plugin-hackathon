@@ -296,7 +296,32 @@ def _under(rel: str, target: str) -> bool:
 
 
 def _segments(cmd: str) -> list:
-    return [s for s in re.split(r"&&|\|\||[;|\n]", cmd or "") if s.strip()]
+    """Split a shell command on ; | & and newlines that are outside quotes (`sed 's/a/b/; s/c/d/' f` is one segment)."""
+    out, cur, quote, i, cmd = [], [], "", 0, cmd or ""
+    while i < len(cmd):
+        ch = cmd[i]
+        if quote:
+            if ch == quote:
+                quote = ""
+            elif ch == "\\" and quote == '"' and i + 1 < len(cmd):
+                cur.append(ch)
+                i += 1
+                ch = cmd[i]
+            cur.append(ch)
+        elif ch in "'\"":
+            quote = ch
+            cur.append(ch)
+        elif ch == "\\" and i + 1 < len(cmd):
+            cur.append(cmd[i:i + 2])
+            i += 1
+        elif ch in ";|&\n":
+            out.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    out.append("".join(cur))
+    return [x for x in out if x.strip()]
 
 
 def _segment_writes(seg: str, root: str, hit) -> bool:
