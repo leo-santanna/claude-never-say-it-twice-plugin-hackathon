@@ -161,7 +161,8 @@ def compile_project(root: str, data: dict | None = None) -> list:
     for r in (data or {}).get("rules", []):
         if r.get("status") == "active" and not (r.get("scope") or {}).get("paths"):
             rules += compile_line(r["statement"], root, "rule " + r["id"], r.get("why", ""))
-    return rules + load_specs(root)
+    # a spec applies only while its written rule still exists (removing/changing the line or retiring the rule lifts it)
+    return rules + [sp for sp in load_specs(root) if find_rule(root, sp.get("rule", ""), data)]
 
 
 # ---------------------------------------------------------------- model-attached specs (validated by code)

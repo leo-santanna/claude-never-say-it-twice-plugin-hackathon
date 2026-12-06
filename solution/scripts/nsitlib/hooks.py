@@ -147,6 +147,14 @@ def user_prompt_submit(payload: dict, root: str) -> dict:
     return _emit("UserPromptSubmit", "\n\n".join(parts), EVENT_TOKENS)
 
 
+def _lift_how(rule: dict) -> str:
+    src = rule.get("source", "")
+    if src.startswith("rule "):
+        return 'If the user lifts it, run: {} retire {} --reason "lifted by the user: <their reason>"'.format(
+            _cmd(), src.split()[1])
+    return "If the user lifts it, remove or reword that line in {} as they say.".format(src.rsplit(":", 1)[0])
+
+
 def _enforce(payload: dict, root: str, data) -> dict:
     """J6: a written prohibition broken again -> remind the first time, deny every later time."""
     from . import enforce, state
@@ -155,20 +163,22 @@ def _enforce(payload: dict, root: str, data) -> dict:
     if not hits:
         return {}
     rule = hits[0]
-    prior, first = state.count_violation(root, rule["key"], rule, payload.get("session_id") or "")
+    turn = payload.get("prompt_id") or payload.get("session_id") or ""
+    prior, first = state.count_violation(root, rule["key"], rule, turn)
     why = " Why: {}.".format(rule["why"]) if rule.get("why") and rule["why"] not in rule["rule"] else ""
     if not prior:
         if not first:
-            return {}  # already reminded in this session
+            return {}  # already reminded in this user turn
         text = ('never-say-it-twice: this action breaks the project rule "{r}" ({s}).{w} It is allowed this once. '
                 "If the user explicitly asked for exactly this, finish it and mention the rule to them; otherwise "
-                "undo it and do it the project's way. The next violation, in a later session, will be blocked.").format(
+                "undo it and do it the project's way. Any later violation (next request or session) will be blocked.").format(
                     r=rule["rule"], s=rule["source"], w=why)
         return _emit("PreToolUse", text, EVENT_TOKENS)
     reason = ('Blocked by never-say-it-twice: this breaks the project rule "{r}" ({s}).{w} It was already broken '
               "{n} before, so it is now enforced. Do it the project's way instead. If it really must be done, "
-              "ask the user to lift the rule (edit or remove that line); do not work around it.").format(
-                  r=rule["rule"], s=rule["source"], w=why, n="once" if prior == 1 else "{} times".format(prior))
+              "ask the user to lift the rule; do not work around it. {lift}").format(
+                  r=rule["rule"], s=rule["source"], w=why, n="once" if prior == 1 else "{} times".format(prior),
+                  lift=_lift_how(rule))
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                    "permissionDecisionReason": util.cap_text(reason, EVENT_TOKENS)}}
 

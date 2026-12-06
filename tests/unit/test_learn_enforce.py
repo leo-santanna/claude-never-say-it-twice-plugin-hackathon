@@ -157,12 +157,15 @@ class EnforceTests(ProjectCase):
                 "tool_input": {"file_path": os.path.join(self.root, "legacy/report.js")}}
         first = hso(hook("PreToolUse", dict(edit, session_id="one")))
         self.assertNotIn("permissionDecision", first)
-        self.assertIn("in a later session, will be blocked", first["additionalContext"])
-        self.assertEqual(hook("PreToolUse", dict(edit, session_id="one")), {})  # retry in the reminded session: allowed
+        self.assertIn("Any later violation (next request or session) will be blocked", first["additionalContext"])
+        self.assertEqual(hook("PreToolUse", dict(edit, session_id="one")), {})  # retry in the same turn: allowed
+        same_session_next_turn = hso(hook("PreToolUse", dict(edit, session_id="one", prompt_id="p2")))
+        self.assertEqual(same_session_next_turn["permissionDecision"], "deny")
         second = hso(hook("PreToolUse", dict(edit, session_id="two")))
         self.assertEqual(second["permissionDecision"], "deny")
         reason = second["permissionDecisionReason"]
-        for part in ["Never edit files in legacy/", "CLAUDE.md:3", "overwritten nightly", "ask the user to lift"]:
+        for part in ["Never edit files in legacy/", "CLAUDE.md:3", "overwritten nightly", "ask the user to lift",
+                     "remove or reword that line in CLAUDE.md"]:
             self.assertIn(part, reason)
         ok = hook("PreToolUse", dict(edit, session_id="two", tool_input={"file_path": os.path.join(self.root, "src/a.js")}))
         self.assertEqual(ok, {})
@@ -173,6 +176,26 @@ class EnforceTests(ProjectCase):
                                     "source": {"who": "user"}})
         hits = enforce.check(self.root, "Bash", {"command": "npm install left-pad"}, ledger.load(self.root))
         self.assertEqual([(h["kind"], h["why"]) for h in hits], [("ban-tool", "npm rewrites the pnpm lockfile")])
+
+    def test_lifting(self):
+        from nsitlib import ledger
+        self.write("CLAUDE.md", "# P\n\n" + self.LINE + "\n")
+        edit = {"cwd": self.root, "tool_name": "Edit", "tool_input": {"file_path": os.path.join(self.root, "legacy/report.js")}}
+        hook("PreToolUse", dict(edit, session_id="a", prompt_id="1"))
+        self.assertEqual(hso(hook("PreToolUse", dict(edit, session_id="a", prompt_id="2")))["permissionDecision"], "deny")
+        self.write("CLAUDE.md", "# P\n")  # user lifted the human-written line
+        self.assertEqual(hook("PreToolUse", dict(edit, session_id="a", prompt_id="3")), {})
+        # ledger rule: retire lifts it, the deny reason says how
+        res = ledger.add_rule(self.root, {"statement": "Use pnpm, not npm", "why": "lockfile", "source": {"who": "user"}})
+        bash = {"cwd": self.root, "tool_name": "Bash", "tool_input": {"command": "npm install"}}
+        hook("PreToolUse", dict(bash, session_id="b", prompt_id="1"))
+        reason = hso(hook("PreToolUse", dict(bash, session_id="b", prompt_id="2")))["permissionDecisionReason"]
+        self.assertIn("retire " + res.rule["id"], reason)
+        p = subprocess.run([sys.executable, NSIT, "retire", res.rule["id"], "--reason", "lifted by the user"],
+                           capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(hook("PreToolUse", dict(bash, session_id="b", prompt_id="3")), {})
+        self.assertIn("## Retired (1)", self.read(".claude/nsit/ledger.md"))
 
     def test_no_rules_no_output(self):
         self.assertEqual(hook("PreToolUse", {"cwd": self.root, "session_id": "x", "tool_name": "Write",
@@ -283,6 +306,9 @@ class SpecTests(ProjectCase):
         self.assertEqual(out["permissionDecision"], "deny")  # same rule through the shell
         self.assertEqual(hook("PreToolUse", {"cwd": self.root, "session_id": "z", "tool_name": "Edit",
                                              "tool_input": {"file_path": os.path.join(self.root, "src/f1.ts")}}), {})
+        self.write("CLAUDE.md", "# P\n")  # line removed: the spec bound to it no longer applies
+        self.assertEqual(hook("PreToolUse", {"cwd": self.root, "session_id": "z", "prompt_id": "q", "tool_name": "Edit",
+                                             "tool_input": {"file_path": os.path.join(self.root, "src/generated/graphql.ts")}}), {})
 
     def test_enforce_cli_refuses_unknown_rule_and_broad_spec(self):
         p = self.nsit("enforce", "--rule", "Never deploy on Fridays", "--tool", "Bash", "--command", "deploy\.sh")

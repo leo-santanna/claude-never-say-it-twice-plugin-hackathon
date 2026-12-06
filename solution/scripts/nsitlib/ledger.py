@@ -16,7 +16,7 @@ from . import util
 
 LEDGER_FILE = "ledger.json"
 VERSION = 1
-STATUSES = ("active", "expired", "stale", "superseded")
+STATUSES = ("active", "expired", "stale", "superseded", "retired")
 EXPIRY_TYPES = ("date", "branch_merged", "tag", "version", "file_exists", "manual")
 ENFORCE_MODES = ("remind", "block")
 
@@ -320,6 +320,21 @@ def task_rules(data: dict, prompt: str) -> list:
 def command_rules(data: dict, command: str) -> list:
     """Active command-scoped rules whose pattern matches a shell command (substring or /regex/)."""
     return [r for r in active(data) if kind(r) == "command" and _match_any(r["scope"]["commands"], command)]
+
+
+def retire_rule(root: str, rule_id: str, reason: str) -> dict:
+    """The user lifted a rule: it leaves every instruction surface and stops being enforced (kept in the audit log)."""
+    with util.locked(root):
+        data = load(root)
+        hit = next((r for r in data["rules"] if r["id"] == rule_id and r.get("status") == "active"), None)
+        if hit is None:
+            raise LedgerError("no active rule {}".format(rule_id))
+        hit.update({"status": "retired", "status_reason": reason or "lifted by the user", "updated": util.now_iso()})
+        save(root, data)
+    from . import render, state
+    render.render(root, data)
+    state.note_write(root)
+    return hit
 
 
 def edit_rule(root: str, rule_id: str, changes: dict) -> dict:

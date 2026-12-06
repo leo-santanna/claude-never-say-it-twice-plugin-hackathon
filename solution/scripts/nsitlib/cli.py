@@ -154,6 +154,18 @@ def _cmd_enforce(args) -> int:
     return 0
 
 
+def _cmd_retire(args) -> int:
+    from . import ledger
+    try:
+        r = ledger.retire_rule(util.project_root(args.project), args.id, args.reason)
+    except ledger.LedgerError as exc:
+        print("nsit: " + str(exc), file=sys.stderr)
+        return 2
+    print("nsit: retired {}: {} ({}); it no longer applies or is enforced.".format(r["id"], r["statement"],
+                                                                                   r["status_reason"]))
+    return 0
+
+
 def _cmd_list(args) -> int:
     from . import ledger, render
     data = ledger.load(util.project_root(args.project))
@@ -215,6 +227,10 @@ def main(argv=None) -> int:
     en.add_argument("--within", default="", help="glob limiting --token to some files")
     en.add_argument("--violated", action="store_true", help="the rule was just broken: block the next violation")
     en.set_defaults(fn=_cmd_enforce)
+    rt = sub.add_parser("retire", help="the user lifted a rule: stop applying and enforcing it")
+    rt.add_argument("id")
+    rt.add_argument("--reason", default="lifted by the user")
+    rt.set_defaults(fn=_cmd_retire)
     sub.add_parser("skip", help="the last flagged message held no durable rule").set_defaults(fn=_cmd_skip)
     ls = sub.add_parser("list")
     ls.add_argument("--all", action="store_true")

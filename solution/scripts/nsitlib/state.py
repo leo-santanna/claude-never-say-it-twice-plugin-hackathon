@@ -113,23 +113,24 @@ def take_unshown(root: str, session: str, ids: list) -> list:
     return new
 
 
-def count_violation(root: str, key: str, rule: dict, session: str = "") -> tuple:
-    """Record a violation of an enforced rule in this session. Returns (prior, first_in_session): prior = how many
-    OTHER sessions (or user/Claude reports) already broke it. Repeats inside the violating session are one violation."""
+def count_violation(root: str, key: str, rule: dict, turn: str = "") -> tuple:
+    """Record a violation of an enforced rule in this user turn (prompt_id). Returns (prior, first_in_turn): prior =
+    how many OTHER turns (in any session) or reports already broke it. All attempts within one turn are one violation,
+    so retries of the same request are not blocked; any later turn is."""
     with util.locked(root):
         data = load(root)
         v = data.setdefault("violations", {})
         rec = v.setdefault(key, {"count": 0, "rule": rule.get("rule", ""), "source": rule.get("source", "")})
-        sessions = rec.setdefault("sessions", [])
-        sid = session or "?"
-        first = sid not in sessions
+        turns = rec.setdefault("turns", [])
+        tid = turn or "?"
+        first = tid not in turns
         if first:
-            sessions.append(sid)
-            rec["sessions"] = sessions[-20:]
+            turns.append(tid)
+            rec["turns"] = turns[-50:]
         rec["count"] = int(rec.get("count", 0)) + 1
         rec["last"] = util.now_iso()
         save(root, data)
-    return len([x for x in sessions if x != sid]), first
+    return len([x for x in turns if x != tid]), first
 
 
 def mark_violated(root: str, key: str, rule: dict) -> int:
@@ -139,7 +140,7 @@ def mark_violated(root: str, key: str, rule: dict) -> int:
         v = data.setdefault("violations", {})
         rec = v.setdefault(key, {"count": 0, "rule": rule.get("rule", ""), "source": rule.get("source", "")})
         rec["count"] = max(1, int(rec.get("count", 0)))
-        rec.setdefault("sessions", []).append("reported:" + util.now_iso())
+        rec.setdefault("turns", []).append("reported:" + util.now_iso())
         rec["last"] = util.now_iso()
         save(root, data)
     return rec["count"]
