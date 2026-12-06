@@ -1,6 +1,7 @@
 """Self-test of tests/run.py with a stub `claude` (zero model calls)."""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -81,10 +82,34 @@ class HarnessTests(unittest.TestCase):
         self.assertTrue(harness.check({"type": "injected", "match": "down"}, proj, "", "s2")[0])
         self.assertTrue(harness.check({"type": "not_injected", "match": "down"}, proj, "", "s3")[0])
         self.assertFalse(harness.check({"type": "not_injected", "match": "down"}, proj, "", "s2")[0])
+        with open(os.path.join(proj, ".claude", "nsit", "metrics.jsonl"), "a") as fh:
+            fh.write('{"session": "s4", "rules": [], "denied": true}\n')
+        self.assertTrue(harness.check({"type": "denied", "op": ">=", "n": 1}, proj, "", "s4")[0])
+        self.assertTrue(harness.check({"type": "denied", "op": "==", "n": 0}, proj, "", "s2")[0])
+        self.assertEqual(sum(1 for r in harness._metrics(proj) if r.get("denied")), 1)
         os.remove(os.path.join(proj, ".claude", "nsit", "ledger.json"))
         for a, out, expected in cases:
             ok, desc = harness.check(a, proj, out)
             self.assertEqual(ok, expected, desc)
+
+    def test_session_commands_from_transcript(self):
+        cfg = tempfile.mkdtemp(dir=self.lab)
+        os.makedirs(os.path.join(cfg, "projects", "p"))
+        recs = [{"type": "user", "message": {"content": "hi"}},
+                {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash",
+                                                               "input": {"command": "npm test"}}]}},
+                {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read", "input": {}},
+                                                              {"type": "tool_use", "name": "Bash",
+                                                               "input": {"command": "./scripts/test.sh"}}]}}]
+        with open(os.path.join(cfg, "projects", "p", "sid1.jsonl"), "w") as fh:
+            fh.write("\n".join(json.dumps(r) for r in recs))
+        os.environ["CLAUDE_CONFIG_DIR"] = cfg
+        try:
+            self.assertEqual(harness.session_commands("sid1"), ["npm test", "./scripts/test.sh"])
+            ok, _ = harness.check({"type": "first_command", "filter": "test", "value": "scripts/test"}, self.lab, "", "sid1")
+            self.assertFalse(ok)
+        finally:
+            os.environ.pop("CLAUDE_CONFIG_DIR")
 
 
 if __name__ == "__main__":

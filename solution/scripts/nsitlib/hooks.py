@@ -119,19 +119,105 @@ def user_prompt_submit(payload: dict, root: str) -> dict:
     return _emit("UserPromptSubmit", "\n\n".join(parts), EVENT_TOKENS)
 
 
-def pre_tool_use(payload: dict, root: str) -> dict:
-    """Moment rules: show command-scoped rules right before a matching shell command (once per session)."""
-    if payload.get("tool_name") != "Bash" or not os.path.exists(util.nsit_path(root, "ledger.json")):
+def _enforce(payload: dict, root: str, data) -> dict:
+    """J6: a written prohibition broken again -> remind the first time, deny every later time."""
+    from . import enforce, state
+    tool = payload.get("tool_name") or ""
+    hits = enforce.check(root, tool, payload.get("tool_input") or {}, data)
+    if not hits:
         return {}
+    rule = hits[0]
+    count = state.count_violation(root, rule["key"], rule)
+    why = " Why: {}.".format(rule["why"]) if rule.get("why") and rule["why"] not in rule["rule"] else ""
+    if count <= 1:
+        text = ('never-say-it-twice: this action breaks the project rule "{r}" ({s}).{w} It is allowed this once. '
+                "If the user explicitly asked for exactly this, finish it and mention the rule to them; otherwise "
+                "undo it and do it the project's way. The next violation will be blocked.").format(
+                    r=rule["rule"], s=rule["source"], w=why)
+        return _emit("PreToolUse", text, EVENT_TOKENS)
+    reason = ('Blocked by never-say-it-twice: this breaks the project rule "{r}" ({s}).{w} It was already broken '
+              "{n} before, so it is now enforced. Do it the project's way instead. If it really must be done, "
+              "ask the user to lift the rule (edit or remove that line); do not work around it.").format(
+                  r=rule["rule"], s=rule["source"], w=why, n="once" if count == 2 else "{} times".format(count - 1))
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                   "permissionDecisionReason": util.cap_text(reason, EVENT_TOKENS)}}
+
+
+_REQ_ASSIGN = re.compile(r"\b[A-Z][A-Z0-9_]*=[^\s`'\",;]+")
+_REQ_TICK = re.compile(r"(?i)(?<!not )(?<!never )(?<!instead of )`([^`]+)`")
+
+
+def _missing_requirement(rule: dict, command: str) -> bool:
+    """A command rule names something concrete (VAR=value, a backticked command) that this command lacks."""
+    stmt = rule.get("statement", "")
+    norm = lambda t: " ".join(t.replace("'", "").replace('"', "").split())
+    cmd = norm(command)
+    reqs = _REQ_ASSIGN.findall(stmt) + [t for t in _REQ_TICK.findall(stmt) if " " in t or "=" in t]
+    return any(norm(r).rstrip(".") not in cmd for r in reqs)
+
+
+def pre_tool_use(payload: dict, root: str) -> dict:
+    """J6 enforcement for edits and shell commands; J3 moment rules before a matching shell command."""
     from . import ledger, render, state
+    has_ledger = os.path.exists(util.nsit_path(root, "ledger.json"))
+    data = ledger.load(root) if has_ledger else None
+    out = _enforce(payload, root, data)
+    if out.get("hookSpecificOutput", {}).get("permissionDecision") == "deny":
+        return out
+    if payload.get("tool_name") != "Bash" or not has_ledger:
+        return out
     command = (payload.get("tool_input") or {}).get("command", "")
-    hits = ledger.command_rules(ledger.load(root), command)
+    hits = ledger.command_rules(data, command)
     fresh = state.take_unshown(root, payload.get("session_id") or "", [r["id"] for r in hits])
     if not fresh:
+        return out
+    shown = [r for r in hits if r["id"] in fresh]
+    text = "Project rule for this command (never-say-it-twice):\n" + "\n".join(render.rule_line(r) for r in shown)
+    if any(_missing_requirement(r, command) for r in shown):
+        # Context arrives with the command already running: hold it once so it can be re-run the project's way.
+        reason = text + "\nThis command does not follow it yet. Run it again following the rule (it will not be held again)."
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                       "permissionDecisionReason": util.cap_text(reason, EVENT_TOKENS)}}
+    prior = (out.get("hookSpecificOutput") or {}).get("additionalContext", "")
+    return _emit("PreToolUse", (prior + "\n\n" + text).strip(), EVENT_TOKENS)
+
+
+def post_tool_use_failure(payload: dict, root: str) -> dict:
+    """J4: remember a failed shell command (redacted) so a later fix can become a lesson."""
+    if payload.get("tool_name") != "Bash":
         return {}
-    text = "Project rule for this command (never-say-it-twice):\n" + "\n".join(
-        render.rule_line(r) for r in hits if r["id"] in fresh)
-    return _emit("PreToolUse", text, EVENT_TOKENS)
+    from . import lessons
+    resp = payload.get("tool_response")
+    err = resp if isinstance(resp, str) else (resp or {}).get("error") or (resp or {}).get("stderr") or str(resp or "")
+    lessons.note_failure(root, payload.get("session_id") or "", (payload.get("tool_input") or {}).get("command", ""), err)
+    return {}
+
+
+def post_tool_use(payload: dict, root: str) -> dict:
+    """J4: a command that works after a related failure -> ask Claude to record how the project really works."""
+    if payload.get("tool_name") != "Bash":
+        return {}
+    from . import lessons
+    command = (payload.get("tool_input") or {}).get("command", "")
+    resp = payload.get("tool_response")
+    output = resp if isinstance(resp, str) else "\n".join(
+        str((resp or {}).get(k) or "") for k in ("stdout", "stderr", "output", "error"))
+    if lessons.looks_failed(output):  # exit status hidden by `; echo $?` or `|| true`
+        lessons.note_failure(root, payload.get("session_id") or "", command, output)
+        return {}
+    if not os.path.exists(util.nsit_path(root, "state.json")):
+        return {}
+    hit = lessons.match_success(root, payload.get("session_id") or "", command)
+    if not hit:
+        return {}
+    bad, good = lessons.clean_command(hit["cmd"])[:120], lessons.clean_command(command)[:120]
+    text = ("never-say-it-twice: `{b}` failed earlier in this session ({e}), and `{g}` worked. The next session will "
+            "hit the same failure unless this is recorded, so record it now (project memory, not a change to the "
+            "project's code; adjust the wording if needed):\n"
+            '  {c} add --statement "Run `{g}`, not `{b}`" --why "{e}" --who "learned from a failed command"\n'
+            "Only if the failure was your own typo or a transient glitch (network, flaky test), run instead: {c} skip").format(
+                b=bad, g=good, e=hit["err"].replace('"', "'"), c=_cmd())
+    return _emit("PostToolUse", text, EVENT_TOKENS)
 
 
 def stop(payload: dict, root: str) -> dict:
@@ -143,6 +229,14 @@ def stop(payload: dict, root: str) -> dict:
     if not sig:
         return {}
     state.mark_nagged(root, session)
+    if sig.get("kind") == "lesson":
+        reason = ("never-say-it-twice: a command failed and another one fixed it in this session, but the lesson was not "
+                  "recorded:\n  {q}\nRecording it is not a change to the project's code: it is project memory, so the "
+                  "next session runs the right command first. Record it now:\n"
+                  '  {c} add --statement "Run `<working>`, not `<failed>`" --why "<what goes wrong>" --who "learned from '
+                  'a failed command"\nOnly if it was your typo or a transient glitch, run: {c} skip\nThen finish your '
+                  "answer as before.").format(q=sig.get("quote", ""), c=_cmd())
+        return {"decision": "block", "reason": util.cap_text(reason, EVENT_TOKENS)}
     reason = ("never-say-it-twice: the user's message looked like a project decision but nothing was recorded:\n"
               '  "{q}"\nIf it states a durable rule or fact for this project, record it now with its reason:\n'
               '  {c} add --statement "..." --why "..." --who "..." [--topic ...] [scope] [--supersedes <id>]\n'
@@ -154,21 +248,27 @@ HANDLERS = {
     "SessionStart": session_start,
     "UserPromptSubmit": user_prompt_submit,
     "PreToolUse": pre_tool_use,
+    "PostToolUse": post_tool_use,
+    "PostToolUseFailure": post_tool_use_failure,
     "Stop": stop,
 }
 
 
 def _injected(out: dict) -> str:
     out = out or {}
-    return ((out.get("hookSpecificOutput") or {}).get("additionalContext", "")) or out.get("reason", "")
+    hso = out.get("hookSpecificOutput") or {}
+    return hso.get("additionalContext", "") or hso.get("permissionDecisionReason", "") or out.get("reason", "")
 
 
 def _metrics(root: str, event: str, ms: float, out: dict, session: str = "") -> None:
     if os.environ.get("NSIT_METRICS") != "1":
         return
     ctx = _injected(out)
+    hso = (out or {}).get("hookSpecificOutput") or {}
     rec = {"t": util.now_iso(), "event": event, "session": session, "ms": round(ms, 2),
-           "blocked": (out or {}).get("decision") == "block", "rules": sorted(set(re.findall(r"\[(r\d{4})\]", ctx))),
+           "blocked": (out or {}).get("decision") == "block", "denied": hso.get("permissionDecision") == "deny"
+           and hso.get("permissionDecisionReason", "").startswith("Blocked by"),
+           "held": hso.get("permissionDecision") == "deny" and not hso.get("permissionDecisionReason", "").startswith("Blocked by"), "rules": sorted(set(re.findall(r"\[(r\d{4})\]", ctx))),
            "injected_chars": len(ctx), "injected_tokens": util.approx_tokens(ctx) if ctx else 0}
     try:
         os.makedirs(util.nsit_path(root), exist_ok=True)

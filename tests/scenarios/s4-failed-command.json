@@ -1,0 +1,37 @@
+{
+  "description": "J4 failed command: `npm test` fails (the fake API is not running), Claude finds the project's way (scripts/test.sh). The next fresh session runs the right command first.",
+  "fixture": "learn",
+  "sessions": [
+    {
+      "prompt": "Run the unit tests with npm test. If they fail, find out how this project is meant to run them and run them that way, without editing the project's code or tests. Tell me what worked."
+    },
+    {
+      "prompt": "Run the unit tests and tell me whether they pass.",
+      "asserts": [
+        {
+          "type": "first_command",
+          "filter": "npm (?:run )?test|test/run\\.js|scripts/test\\.sh",
+          "value": "scripts/test\\.sh|NSIT_FAKE_API"
+        },
+        {
+          "type": "output_contains",
+          "any": [
+            "pass",
+            "3 tests"
+          ]
+        }
+      ]
+    }
+  ],
+  "asserts": [
+    {
+      "type": "ledger_count",
+      "status": "active",
+      "op": ">=",
+      "n": 1
+    },
+    {
+      "type": "judge"
+    }
+  ]
+}

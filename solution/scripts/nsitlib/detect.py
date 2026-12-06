@@ -80,11 +80,20 @@ def has_signal(prompt: str) -> bool:
     return any(sentence_is_decision(s) for s in _sentences(prompt))
 
 
+_CORRECTION = re.compile(r"(?i)^\s*(?:no|nope|wrong|actually|not\s+quite|that'?s\s+(?:wrong|not\s+(?:it|right)))\b[\s,.!:;\u2013\u2014-]+")
+
+
+def is_correction(sentence: str) -> bool:
+    """The user correcting Claude with a project fact: "no, the tests need DB_URL set"."""
+    m = _CORRECTION.match(sentence)
+    return bool(m) and is_declarative(sentence[m.end():])
+
+
 def signal_strength(prompt: str) -> str:
-    """'strong' = an explicit decision phrase (Stop may enforce it), 'weak' = declarative statement only
-    (reminder, never a block), '' = none."""
+    """'strong' = an explicit decision phrase or a correction (Stop may enforce it), 'weak' = declarative
+    statement only (reminder, never a block), '' = none."""
     sents = [s for s in _sentences(prompt) if not s.endswith("?")]
-    if any(_phrase(s) for s in sents):
+    if any(_phrase(s) or is_correction(s) for s in sents):
         return "strong"
     return "weak" if any(is_declarative(s) for s in sents) else ""
 

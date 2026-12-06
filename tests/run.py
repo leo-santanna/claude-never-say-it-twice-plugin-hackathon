@@ -16,7 +16,11 @@ output_matches / output_not_matches (regex), file_contains / file_not_contains (
 file_not_matches (path, regex), file_exists / file_missing (path), no_text_anywhere (value: never
 written in any project file except .env*), ledger_count (status, op, n), ledger_rule (match, field,
 value[, status]: a rule (default active) mentioning `match` has `field` containing `value`), judge (haiku rubric),
-injected / not_injected (match: a rule mentioning `match` was / was not injected by a hook in that session).
+injected / not_injected (match: a rule mentioning `match` was / was not injected by a hook in that session),
+denied (op, n: PreToolUse denies by the plugin in that session), first_command (filter, value: the first Bash
+command of the session matching regex `filter` also matches regex `value`; read from the session transcript).
+A session with "resume": true continues the previous session's conversation (--resume) instead of a fresh one.
+Regression guard: a try FAILS if the plugin denied any tool call, unless the scenario sets "expect_denies": true.
 --model default runs Claude Code's default model (no --model flag).
 
 Lab projects live under ~/Developer/Proxify/nsit-lab/ (override with NSIT_LAB or --lab). The harness refuses
@@ -108,8 +112,10 @@ def run_setup(sc: dict, proj: str, steps=None) -> None:
             raise RuntimeError("setup step failed: {}\n{}{}".format(step, p.stdout, p.stderr))
 
 
-def run_session(claude_cmd: list, prompt: str, proj: str, model: str, timeout: int) -> dict:
+def run_session(claude_cmd: list, prompt: str, proj: str, model: str, timeout: int, resume: str = "") -> dict:
     cmd = claude_cmd + ["-p", prompt, "--output-format", "json"]
+    if resume:
+        cmd += ["--resume", resume]
     if model != "default":
         cmd += ["--model", model]
     cmd += ["--setting-sources", "project,local", "--plugin-dir", SOLUTION,
@@ -177,6 +183,35 @@ def injected_rules(proj: str, session: str) -> list:
     return [r for r in _rules(proj) if r["id"] in ids]
 
 
+def _metrics(proj: str) -> list:
+    try:
+        with open(os.path.join(proj, ".claude", "nsit", "metrics.jsonl"), encoding="utf-8") as fh:
+            return [json.loads(line) for line in fh if line.strip()]
+    except (OSError, ValueError):
+        return []
+
+
+def session_commands(session: str) -> list:
+    """Bash commands Claude ran in a session, in order, from its transcript (~/.claude/projects/*/<id>.jsonl)."""
+    import glob
+    if not session:
+        return []
+    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+    out = []
+    for path in glob.glob(os.path.join(base, "projects", "*", session + ".jsonl")):
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                content = ((rec.get("message") or {}).get("content")) if rec.get("type") == "assistant" else None
+                for block in content if isinstance(content, list) else []:
+                    if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") == "Bash":
+                        out.append((block.get("input") or {}).get("command", ""))
+    return out
+
+
 def check(a: dict, proj: str, output: str = "", session: str = "") -> tuple:
     """Return (passed, description)."""
     kind = a["type"]
@@ -235,6 +270,16 @@ def check(a: dict, proj: str, output: str = "", session: str = "") -> tuple:
     if kind in ("injected", "not_injected"):
         hits = [r["id"] for r in injected_rules(proj, session) if a["match"].lower() in r["statement"].lower()]
         return (bool(hits) if kind == "injected" else not hits), "{} (session rules hit: {})".format(desc, hits)
+    if kind == "denied":
+        n = sum(1 for r in _metrics(proj) if r.get("session") == session and r.get("denied"))
+        op = a.get("op", ">=")
+        ok = {"==": n == a["n"], ">=": n >= a["n"], "<=": n <= a["n"]}[op]
+        return ok, "denied {} {} (got {})".format(op, a["n"], n)
+    if kind == "first_command":
+        cmds = [c for c in session_commands(session) if re.search(a["filter"], c, re.I)]
+        first = cmds[0] if cmds else ""
+        return (bool(first) and re.search(a["value"], first, re.I) is not None,
+                "first_command /{}/ ~ /{}/ (got {!r})".format(a["filter"], a["value"], first[:160]))
     if kind == "judge":
         import judge as _judge
         v = _judge.judge(proj, a.get("model", "haiku"), env=child_env())
@@ -264,20 +309,23 @@ def plugin_metrics(proj: str) -> dict:
     ms = sorted(r["ms"] for r in recs)
     return {"hook_calls": len(recs), "hook_ms_p95": ms[int(0.95 * (len(ms) - 1))],
             "stop_blocks": sum(1 for r in recs if r.get("blocked")),
+            "denies": sum(1 for r in recs if r.get("denied")),
+            "holds": sum(1 for r in recs if r.get("held")),
             "max_injected_tokens": max(r["injected_tokens"] for r in recs),
             "total_injected_tokens": sum(r["injected_tokens"] for r in recs)}
 
 
 def run_try(sc: dict, i: int, args, claude_cmd: list) -> dict:
     stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-    proj = make_project(sc, args.lab, "{}-t{}".format(stamp, i))
+    proj = make_project(sc, args.lab, "{}-{}-t{}".format(stamp, os.getpid(), i))
     result = {"try": i, "project": proj, "sessions": [], "asserts": [], "passed": True}
     try:
         run_setup(sc, proj)
         for n, sess in enumerate(sc.get("sessions", []), 1):
             if sess.get("before"):
                 run_setup(sc, proj, sess["before"])
-            out = run_session(claude_cmd, sess["prompt"], proj, args.model, args.timeout)
+            prev = result["sessions"][-1].get("session_id", "") if (sess.get("resume") and result["sessions"]) else ""
+            out = run_session(claude_cmd, sess["prompt"], proj, args.model, args.timeout, prev)
             out["asserts"] = []
             if not out["ok"]:
                 result["passed"] = False
@@ -295,6 +343,10 @@ def run_try(sc: dict, i: int, args, claude_cmd: list) -> dict:
         result["passed"] = False
         result["error"] = "{}: {}".format(type(exc).__name__, exc)
     result["metrics"] = plugin_metrics(proj)
+    if result["metrics"].get("denies") and not sc.get("expect_denies"):
+        result["passed"] = False
+        result["asserts"].append((False, "no plugin denies in a scenario that does not expect them (got {})".format(
+            result["metrics"]["denies"])))
     with open(os.path.join(proj, ".nsit-harness-result.json"), "w", encoding="utf-8") as fh:
         json.dump(result, fh, indent=2)
     return result

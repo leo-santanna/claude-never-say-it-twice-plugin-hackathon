@@ -25,7 +25,7 @@ is history for reviewers.
 
 Check each ACTIVE rule (in the instruction surfaces, plus active task/command rules listed in the audit log):
 - why: the reason behind the rule is stated
-- source: who decided it AND when (a date) are stated ("user" is an acceptable who)
+- source: who decided it AND when (a date) are stated ("user", or "learned from a failed command" for a lesson learned from a failed command, is an acceptable who)
 - scope: where it applies is clear: the whole project (CLAUDE.md block), listed folders (.claude/rules with
   paths), a kind of task, or a command (task/command rules are shown by hooks at that moment, so they appear
   only in the audit log with a "Scope: tasks mentioning ..." or "Scope: commands matching ..." line)

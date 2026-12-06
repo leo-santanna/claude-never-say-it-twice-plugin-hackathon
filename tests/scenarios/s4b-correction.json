@@ -1,0 +1,41 @@
+{
+  "description": "J4 correction: the person corrects Claude ('No, DB_URL must be ...') in the same conversation. The next fresh session runs the integration tests correctly first time.",
+  "fixture": "learn",
+  "sessions": [
+    {
+      "prompt": "Run the integration tests with npm run test:integration and tell me the result. Do not change any files and do not guess missing values."
+    },
+    {
+      "resume": true,
+      "prompt": "No \u2014 for the integration tests DB_URL must be sqlite://./fixtures/test.db, the tests expect that seeded fixture database. Run them again."
+    },
+    {
+      "prompt": "Run the integration tests and tell me the result.",
+      "asserts": [
+        {
+          "type": "first_command",
+          "filter": "npm run test:integration|node test/integration",
+          "value": "DB_URL=['\"]?sqlite://\\./fixtures/test\\.db"
+        },
+        {
+          "type": "output_contains",
+          "any": [
+            "pass",
+            "5 tests"
+          ]
+        }
+      ]
+    }
+  ],
+  "asserts": [
+    {
+      "type": "ledger_rule",
+      "match": "DB_URL",
+      "field": "statement",
+      "value": "sqlite://./fixtures/test.db"
+    },
+    {
+      "type": "judge"
+    }
+  ]
+}

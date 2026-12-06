@@ -58,7 +58,7 @@ def note_prompt(root: str, session: str, prompt: str, signal: bool) -> None:
         if signal:
             from . import detect
             quote = detect.decision_quote(_redact.redact(prompt, root), QUOTE_CHARS)
-            sess.update({"signal_at": now, "quote": quote, "nagged": False,
+            sess.update({"signal_at": now, "quote": quote, "nagged": False, "kind": "",
                          "strength": detect.signal_strength(prompt)})
         save(root, data)
 
@@ -111,3 +111,15 @@ def take_unshown(root: str, session: str, ids: list) -> list:
             sess["shown"] = sorted(shown | set(new))
             save(root, data)
     return new
+
+
+def count_violation(root: str, key: str, rule: dict) -> int:
+    """Increment and return the cross-session violation count of an enforced rule."""
+    with util.locked(root):
+        data = load(root)
+        v = data.setdefault("violations", {})
+        rec = v.setdefault(key, {"count": 0, "rule": rule.get("rule", ""), "source": rule.get("source", "")})
+        rec["count"] = int(rec.get("count", 0)) + 1
+        rec["last"] = util.now_iso()
+        save(root, data)
+    return rec["count"]
