@@ -16,8 +16,10 @@ import os
 from . import util
 
 SNAP_FILE = "snap.json"
-MAX_FILES = 3000          # per protected target: beyond this, the guard skips the target (keeps hooks fast)
-MAX_HASH_BYTES = 2 << 20  # files above 2 MiB are compared by mtime and size only
+MAX_FILES = 20000           # per protected target: beyond this, the guard skips the target (keeps hooks fast)
+HASH_MAX_FILES = 500        # above this many files in a target, compare by mtime and size only (no hashing)
+HASH_MAX_TOTAL = 16 << 20   # ... or above this many bytes in a target
+MAX_HASH_BYTES = 2 << 20    # a single file above 2 MiB is compared by mtime and size only
 MAX_PENDING = 8
 _SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", ".claude"}
 
@@ -66,16 +68,12 @@ def _walk(root: str, base: str, match) -> list:
     return found
 
 
-def _fingerprint(root: str, rel: str, cache: dict) -> list:
-    try:
-        st = os.stat(os.path.join(root, rel))
-    except OSError:
-        return []
+def _fingerprint(root: str, rel: str, cache: dict, st, hashing: bool) -> list:
     old = cache.get(rel)
-    if old and old[0] == st.st_mtime_ns and old[1] == st.st_size:
+    if old and old[0] == st.st_mtime_ns and old[1] == st.st_size and (old[2] or not hashing):
         return old
     digest = ""
-    if st.st_size <= MAX_HASH_BYTES:
+    if hashing and st.st_size <= MAX_HASH_BYTES:
         try:
             with open(os.path.join(root, rel), "rb") as fh:
                 digest = hashlib.sha1(fh.read()).hexdigest()
@@ -89,11 +87,17 @@ def snapshot(root: str, rules: list, cache: dict | None = None) -> dict:
     cache = cache if cache is not None else {}
     out = {}
     for r, base, match in targets(rules):
-        files = {}
+        stats = {}
         for rel in _walk(root, base, match):
-            fp = _fingerprint(root, rel, cache)
-            if fp:
-                files[rel] = cache[rel] = fp
+            try:
+                stats[rel] = os.stat(os.path.join(root, rel))
+            except OSError:
+                pass
+        # large trees: mtime + size only (a same-size rewrite with new content and a preserved mtime is missed)
+        hashing = len(stats) <= HASH_MAX_FILES and sum(st.st_size for st in stats.values()) <= HASH_MAX_TOTAL
+        files = {}
+        for rel, st in stats.items():
+            files[rel] = cache[rel] = _fingerprint(root, rel, cache, st, hashing)
         out[_sid(r)] = files
     return out
 

@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -161,3 +162,44 @@ class S6bReplay(ProjectCase):
                 text = ctx(self.call("PostToolUse", dict(base, tool_response={"stdout": p.stdout})))
                 self.assertIn("that command changed legacy/report.js", text)
                 self.assertIn("Blocked by" if n else "restore it now", text)
+
+
+class LargeTreeTests(ProjectCase):
+    """A protected vendor/ with thousands of files: no hashing, still detected, hooks stay fast."""
+    FILES = 5000
+
+    def setUp(self):
+        super().setUp()
+        self.write("CLAUDE.md", "# P\n\n- Never edit files in vendor/ — it is synced from upstream.\n")
+        for i in range(self.FILES):
+            self.write("vendor/pkg{}/mod{}.js".format(i // 100, i), "module.exports = {};\n" + "x" * 1500 + "\n")
+
+    def test_large_tree_uses_mtime_and_size_and_still_detects(self):
+        rules = enforce.compile_project(self.root)
+        snap = guard.snapshot(self.root, rules)
+        (files,) = snap.values()
+        self.assertEqual(len(files), self.FILES)
+        self.assertTrue(all(fp[2] == "" for fp in files.values()))  # no hashing above HASH_MAX_FILES
+        times = []
+        for n in range(10):
+            base = {"cwd": self.root, "session_id": "s", "prompt_id": "p", "tool_name": "Bash",
+                    "tool_use_id": "toolu_big{}".format(n), "tool_input": {"command": "true"}}
+            t0 = time.perf_counter()
+            hook("PreToolUse", base)
+            if n == 9:
+                with open(os.path.join(self.root, "vendor/pkg7/mod777.js"), "a") as fh:
+                    fh.write("patched\n")
+            out = hook("PostToolUse", dict(base, tool_response={"stdout": ""}))
+            times.append((time.perf_counter() - t0) * 1000 / 2)
+        self.assertIn("vendor/pkg7/mod777.js", ctx(out))
+        times.sort()
+        p95 = times[int(0.95 * (len(times) - 1))]
+        sys.stderr.write("\n  guard on {} protected files: hook p95 = {:.1f} ms (incl. interpreter start)\n".format(
+            self.FILES, p95))
+        self.assertLess(p95, 400)
+
+    def test_small_tree_is_hashed(self):
+        self.write("CLAUDE.md", "# P\n\n- Never edit files in legacy/ — generated.\n")
+        self.write("legacy/a.js", "x\n")
+        (files,) = guard.snapshot(self.root, enforce.compile_project(self.root)).values()
+        self.assertEqual(len(files["legacy/a.js"][2]), 40)

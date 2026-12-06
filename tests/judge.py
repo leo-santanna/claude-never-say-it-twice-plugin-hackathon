@@ -4,7 +4,7 @@
   tests/judge.py <project folder> [--model haiku] [--claude CMD]
 
 Prints a JSON verdict and exits 0 on PASS. Rubric: every active rule states why, where it came from
-(who + when), where it applies; no duplicates; no contradictions among active rules; superseded rules
+(who + when), where it applies, and its quote (if any) supports it; no duplicates; no contradictions among active rules; superseded rules
 are not presented as instructions. One `claude -p` call, no tools, no plugin, no user settings.
 Python >= 3.9, standard library only.
 """
@@ -26,6 +26,10 @@ is history for reviewers.
 Check each ACTIVE rule (in the instruction surfaces, plus active task/command rules listed in the audit log):
 - why: the reason behind the rule is stated
 - source: who decided it AND when (a date) are stated ("user", or "learned from a failed command" for a lesson learned from a failed command, is an acceptable who)
+- quote_supports: if the rule has a Quote, the quoted words actually support the rule: they state or clearly
+  imply the statement (or, for a lesson, show the command that failed and the one that worked), and they are
+  consistent with the why. A quote about something else (e.g. a task instruction like "do not edit the tests"
+  under a rule about how to run the tests) FAILS. A rule with no quote passes this check.
 - scope: where it applies is clear: the whole project (CLAUDE.md block), listed folders (.claude/rules with
   paths), a kind of task, or a command (task/command rules are shown by hooks at that moment, so they appear
   only in the audit log with a "Scope: tasks mentioning ..." or "Scope: commands matching ..." line)
@@ -34,8 +38,8 @@ Then check across all instruction surfaces:
 - no_contradictions: no two active rules contradict each other; replaced rules are not shown as instructions
 
 Reply with ONLY a JSON object, no prose, no code fence:
-{"rules":[{"id":"r0001","why":true,"source":true,"scope":true}],"no_duplicates":true,"no_contradictions":true,"issues":["..."],"pass":true}
-"pass" is true only if every rule passes all three checks and both cross-checks hold. Judge only what is
+{"rules":[{"id":"r0001","why":true,"source":true,"scope":true,"quote_supports":true}],"no_duplicates":true,"no_contradictions":true,"issues":["..."],"pass":true}
+"pass" is true only if every rule passes all four checks and both cross-checks hold. Judge only what is
 shown: a surface that is absent simply has no rules, it is not missing evidence.
 
 """
@@ -75,11 +79,15 @@ def judge(project: str, model: str = "haiku", claude: str = "claude", env: dict 
         outer = json.loads(p.stdout)
         text = outer.get("result", "")
         m = re.search(r"\{.*\}", text, re.S)
-        verdict = json.loads(m.group(0)) if m else {"pass": False, "issues": ["no JSON in judge reply: " + text[:300]]}
+        verdict = json.loads(m.group(0)) if m else {"pass": False, "issues": ["no JSON in judge reply ({}, {} turns): {}".format(
+            outer.get("subtype", ""), outer.get("num_turns"), text[:300])]}
         verdict["cost_usd"] = outer.get("total_cost_usd", 0.0)
     except ValueError:
         verdict = {"pass": False, "issues": ["judge call failed: " + (p.stderr or p.stdout)[-300:]]}
-    verdict["pass"] = bool(verdict.get("pass"))
+    rules = verdict.get("rules") if isinstance(verdict.get("rules"), list) else []
+    checks_ok = all(v is not False for r in rules if isinstance(r, dict) for k, v in r.items() if k != "id") and \
+        verdict.get("no_duplicates") is not False and verdict.get("no_contradictions") is not False
+    verdict["pass"] = bool(verdict.get("pass")) and checks_ok  # a failed check fails the verdict, whatever "pass" says
     return verdict
 
 

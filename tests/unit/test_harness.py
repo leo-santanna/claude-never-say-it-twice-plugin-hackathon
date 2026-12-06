@@ -59,6 +59,20 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(p.returncode, 1)
         self.assertIn("CAP HIT (error_max_turns)", p.stdout)
 
+    def test_judge_fails_on_a_quote_that_does_not_support_its_rule(self):
+        import judge
+        from unittest import mock
+        self.assertIn("quote_supports", judge.RUBRIC)
+        reply = {"result": json.dumps({"rules": [{"id": "r0005", "why": True, "source": True, "scope": True,
+                                                  "quote_supports": False}], "no_duplicates": True,
+                                       "no_contradictions": True, "issues": [], "pass": True}), "total_cost_usd": 0.0}
+        done = subprocess.CompletedProcess([], 0, json.dumps(reply), "")
+        case = os.path.join(REPO, "tests", "data", "judge", "sl-lesson-quote-bad")
+        with mock.patch.object(judge.subprocess, "run", return_value=done):
+            self.assertFalse(judge.judge(case)["pass"])  # a failed check wins over the model's "pass": true
+        self.assertIn('Quote: "Do not edit the code or the tests."',
+                      open(os.path.join(case, ".claude", "nsit", "ledger.md")).read())
+
     def test_keep_leaves_project_with_result(self):
         p = self.run_harness("--keep")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
