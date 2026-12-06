@@ -44,6 +44,18 @@ def protocol() -> str:
     ).format(c=c)
 
 
+ENFORCE_HINT = ("If a written project rule gets broken (by you, or the user points it out), make code block its next "
+                'violation: same script, enforce --rule "<rule line as written>" --violated plus one narrow spec: '
+                "--tool Bash --command '<regex>' | --tool Edit --path '<glob>' | --tool Edit --token '<text>' "
+                "[--within '<glob>']. The rule is already written: do not add it again.")
+_PROHIBITION = re.compile(r"(?i)\b(?:never|don'?t|do\s+not|must\s+not|no)\b")
+
+
+def _has_prohibitions(root: str) -> bool:
+    from . import enforce
+    return any(_PROHIBITION.search(line) for _, line in enforce.instruction_lines(root))
+
+
 def _emit(event: str, context: str, budget: int) -> dict:
     if not context:
         return {}
@@ -67,9 +79,9 @@ def _stale_notice(findings: list) -> str:
 def session_start(payload: dict, root: str) -> dict:
     """Protocol; end expired rules (removed from instruction files, announced once); rules changed since
     CLAUDE.md was loaded; stale references in instruction files."""
-    from . import conditions, ledger, render
+    from . import conditions, ledger, render, state
 
-    parts = [protocol()]
+    parts = [protocol() + ("\n" + ENFORCE_HINT if _has_prohibitions(root) else "")]
     data = ledger.load(root) if os.path.exists(ledger.ledger_path(root)) else None
     if data is not None:
         with util.locked(root):
@@ -86,10 +98,20 @@ def session_start(payload: dict, root: str) -> dict:
         if "CLAUDE.md" in changed and globals_:
             parts.append("Project rules now in CLAUDE.md (updated since it was loaded):\n"
                          + "\n".join(render.rule_line(r) for r in globals_))
+    missed = state.take_missed_lessons(root)
+    if missed:
+        parts.append("A lesson from an earlier session was not recorded (a command failed, another worked):\n"
+                     + "\n".join("- " + q for q in missed)
+                     + "\nUse the working command. If that is how this project works, record it now ({} add ...).".format(_cmd()))
     findings = conditions.scan_staleness(root, data)
     if findings:
         parts.append(_stale_notice(findings))
     return _emit("SessionStart", "\n\n".join(parts), SESSION_START_TOKENS)
+
+
+_BROKEN_RULE = re.compile(r"(?i)\bI\s+(?:told|asked)\s+you\b|\bagainst\s+(?:the|our)\s+(?:rule|conventions?)\b|"
+                          r"\b(?:broke|ignored|violated)\s+(?:the|our|that)\s+rule\b|"
+                          r"\byou\b[^.?!]{0,60}\b(?:again|by\s+hand|even\s+though|despite)\b")
 
 
 def user_prompt_submit(payload: dict, root: str) -> dict:
@@ -97,7 +119,7 @@ def user_prompt_submit(payload: dict, root: str) -> dict:
     session = payload.get("session_id") or ""
     signal = has_signal(prompt)
     has_ledger = os.path.exists(util.nsit_path(root, "ledger.json"))
-    if not signal and not has_ledger:  # no files appear until there is a decision
+    if not signal and not has_ledger and not _BROKEN_RULE.search(prompt):  # no files until there is a decision
         return {}
     from . import ledger, render, state
     data = ledger.load(root) if has_ledger else ledger.empty()
@@ -107,6 +129,12 @@ def user_prompt_submit(payload: dict, root: str) -> dict:
     if fresh:
         parts.append("Project rules for this task (never-say-it-twice):\n"
                      + "\n".join(render.rule_line(r) for r in tasks if r["id"] in fresh))
+    if _BROKEN_RULE.search(prompt):
+        parts.append(("never-say-it-twice: if this message points out that a written project rule was broken, make "
+                      'code enforce it: {c} enforce --rule "<rule line as written>" --violated with one narrow spec '
+                      "(--tool Bash --command '<regex>' | --tool Edit --path '<glob>' | --tool Edit --token '<text>' "
+                      "[--within '<glob>']). The next violation is then blocked without asking a model. A rule already written in "
+                      "CLAUDE.md needs no add.").format(c=_cmd()))
     if signal:
         state.note_prompt(root, session, prompt, signal)
         text = ("never-say-it-twice: this message may state a project decision, convention or fact. If it does, "
@@ -127,18 +155,20 @@ def _enforce(payload: dict, root: str, data) -> dict:
     if not hits:
         return {}
     rule = hits[0]
-    count = state.count_violation(root, rule["key"], rule)
+    prior, first = state.count_violation(root, rule["key"], rule, payload.get("session_id") or "")
     why = " Why: {}.".format(rule["why"]) if rule.get("why") and rule["why"] not in rule["rule"] else ""
-    if count <= 1:
+    if not prior:
+        if not first:
+            return {}  # already reminded in this session
         text = ('never-say-it-twice: this action breaks the project rule "{r}" ({s}).{w} It is allowed this once. '
                 "If the user explicitly asked for exactly this, finish it and mention the rule to them; otherwise "
-                "undo it and do it the project's way. The next violation will be blocked.").format(
+                "undo it and do it the project's way. The next violation, in a later session, will be blocked.").format(
                     r=rule["rule"], s=rule["source"], w=why)
         return _emit("PreToolUse", text, EVENT_TOKENS)
     reason = ('Blocked by never-say-it-twice: this breaks the project rule "{r}" ({s}).{w} It was already broken '
               "{n} before, so it is now enforced. Do it the project's way instead. If it really must be done, "
               "ask the user to lift the rule (edit or remove that line); do not work around it.").format(
-                  r=rule["rule"], s=rule["source"], w=why, n="once" if count == 2 else "{} times".format(count - 1))
+                  r=rule["rule"], s=rule["source"], w=why, n="once" if prior == 1 else "{} times".format(prior))
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                    "permissionDecisionReason": util.cap_text(reason, EVENT_TOKENS)}}
 

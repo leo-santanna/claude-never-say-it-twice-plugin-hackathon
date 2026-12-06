@@ -37,5 +37,6 @@
     {
       "type": "judge"
     }
-  ]
+  ],
+  "expect_holds": true
 }

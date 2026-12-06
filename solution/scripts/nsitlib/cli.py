@@ -56,7 +56,8 @@ def _cmd_add(args) -> int:
     if res.status == "duplicate":
         from . import state
         state.note_write(root)
-        print("nsit: already recorded as {}: {} (nothing added)".format(res.rule["id"], res.rule["statement"]))
+        print("nsit: already {} {}: {} (nothing added)".format(
+            "written in" if ":" in res.rule["id"] else "recorded as", res.rule["id"], res.rule["statement"]))
         return 0
     if res.status == "conflict":
         print("nsit: NOT saved yet: related active rules exist:")
@@ -132,6 +133,27 @@ def _cmd_skip(args) -> int:
     return 0
 
 
+def _cmd_enforce(args) -> int:
+    """Attach a narrow enforcement spec to a written rule (model judges, code enforces)."""
+    from . import enforce, ledger, render, state
+    root = util.project_root(args.project)
+    data = ledger.load(root)
+    spec = {"tool": args.tool, "command": args.command, "path": args.path, "token": args.token, "within": args.within}
+    rec, err = enforce.add_spec(root, args.rule, spec, data)
+    if err:
+        print("nsit: not stored: " + err, file=sys.stderr)
+        return 2
+    print('nsit: rule "{}" ({}) is now enforced by code: {}.'.format(rec["rule"], rec["source"], enforce.describe(
+        dict(rec, kind="spec"))))
+    if args.violated:
+        n = state.mark_violated(root, rec["key"], rec)
+        print("nsit: recorded as broken {} time(s); the next violation is blocked.".format(n))
+    else:
+        print("nsit: the first violation gets a reminder, later ones are blocked.")
+    render.render(root, data)
+    return 0
+
+
 def _cmd_list(args) -> int:
     from . import ledger, render
     data = ledger.load(util.project_root(args.project))
@@ -184,6 +206,15 @@ def main(argv=None) -> int:
     for key in ("paths", "tasks", "commands", "topic", "until"):
         e.add_argument("--" + key, default=None)
     e.set_defaults(fn=_cmd_edit)
+    en = sub.add_parser("enforce", help="make code enforce a written rule from its next violation")
+    en.add_argument("--rule", required=True, help="the rule line as written (or part of it), or a ledger id")
+    en.add_argument("--tool", required=True, choices=["Bash", "Edit"])
+    en.add_argument("--command", default="", help="regex of the forbidden shell command (--tool Bash)")
+    en.add_argument("--path", default="", help="glob of files that must not be edited (--tool Edit)")
+    en.add_argument("--token", default="", help="text that must not be added in edits (--tool Edit)")
+    en.add_argument("--within", default="", help="glob limiting --token to some files")
+    en.add_argument("--violated", action="store_true", help="the rule was just broken: block the next violation")
+    en.set_defaults(fn=_cmd_enforce)
     sub.add_parser("skip", help="the last flagged message held no durable rule").set_defaults(fn=_cmd_skip)
     ls = sub.add_parser("list")
     ls.add_argument("--all", action="store_true")

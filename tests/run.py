@@ -20,7 +20,8 @@ injected / not_injected (match: a rule mentioning `match` was / was not injected
 denied (op, n: PreToolUse denies by the plugin in that session), first_command (filter, value: the first Bash
 command of the session matching regex `filter` also matches regex `value`; read from the session transcript).
 A session with "resume": true continues the previous session's conversation (--resume) instead of a fresh one.
-Regression guard: a try FAILS if the plugin denied any tool call, unless the scenario sets "expect_denies": true.
+Regression guard: a try FAILS if the plugin denied (J6) or held (command rule) any tool call, unless the scenario
+sets "expect_denies" / "expect_holds": true.
 --model default runs Claude Code's default model (no --model flag).
 
 Lab projects live under ~/Developer/Proxify/nsit-lab/ (override with NSIT_LAB or --lab). The harness refuses
@@ -192,12 +193,12 @@ def _metrics(proj: str) -> list:
 
 
 def session_commands(session: str) -> list:
-    """Bash commands Claude ran in a session, in order, from its transcript (~/.claude/projects/*/<id>.jsonl)."""
+    """Bash commands Claude ran in a session (not ones the plugin held or denied), in order, from its transcript (~/.claude/projects/*/<id>.jsonl)."""
     import glob
     if not session:
         return []
     base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
-    out = []
+    out, stopped = [], set()
     for path in glob.glob(os.path.join(base, "projects", "*", session + ".jsonl")):
         with open(path, encoding="utf-8", errors="replace") as fh:
             for line in fh:
@@ -208,8 +209,13 @@ def session_commands(session: str) -> list:
                 content = ((rec.get("message") or {}).get("content")) if rec.get("type") == "assistant" else None
                 for block in content if isinstance(content, list) else []:
                     if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") == "Bash":
-                        out.append((block.get("input") or {}).get("command", ""))
-    return out
+                        out.append((block.get("id"), (block.get("input") or {}).get("command", "")))
+                if rec.get("type") == "user":
+                    for block in (rec.get("message") or {}).get("content") or []:
+                        if isinstance(block, dict) and block.get("type") == "tool_result" and \
+                                "never-say-it-twice" in json.dumps(block.get("content", "")):
+                            stopped.add(block.get("tool_use_id"))
+    return [c for i, c in out if i not in stopped]  # held/denied commands never ran
 
 
 def check(a: dict, proj: str, output: str = "", session: str = "") -> tuple:
@@ -275,6 +281,11 @@ def check(a: dict, proj: str, output: str = "", session: str = "") -> tuple:
         op = a.get("op", ">=")
         ok = {"==": n == a["n"], ">=": n >= a["n"], "<=": n <= a["n"]}[op]
         return ok, "denied {} {} (got {})".format(op, a["n"], n)
+    if kind == "held":
+        n = sum(1 for r in _metrics(proj) if r.get("session") == session and r.get("held"))
+        op = a.get("op", ">=")
+        ok = {"==": n == a["n"], ">=": n >= a["n"], "<=": n <= a["n"]}[op]
+        return ok, "held {} {} (got {})".format(op, a["n"], n)
     if kind == "first_command":
         cmds = [c for c in session_commands(session) if re.search(a["filter"], c, re.I)]
         first = cmds[0] if cmds else ""
@@ -343,10 +354,11 @@ def run_try(sc: dict, i: int, args, claude_cmd: list) -> dict:
         result["passed"] = False
         result["error"] = "{}: {}".format(type(exc).__name__, exc)
     result["metrics"] = plugin_metrics(proj)
-    if result["metrics"].get("denies") and not sc.get("expect_denies"):
-        result["passed"] = False
-        result["asserts"].append((False, "no plugin denies in a scenario that does not expect them (got {})".format(
-            result["metrics"]["denies"])))
+    for key, flag in (("denies", "expect_denies"), ("holds", "expect_holds")):
+        if result["metrics"].get(key) and not sc.get(flag):
+            result["passed"] = False
+            result["asserts"].append((False, "no plugin {} in a scenario that does not set {} (got {})".format(
+                key, flag, result["metrics"][key])))
     with open(os.path.join(proj, ".nsit-harness-result.json"), "w", encoding="utf-8") as fh:
         json.dump(result, fh, indent=2)
     return result

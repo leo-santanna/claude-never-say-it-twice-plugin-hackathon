@@ -159,6 +159,17 @@ def find_duplicate(data: dict, rule: dict):
     return None
 
 
+def written_duplicate(root: str, statement: str) -> tuple:
+    """(source, line) of a human-written instruction line that already says this, else ()."""
+    from . import enforce
+    target = _norm(statement)
+    for source, line in enforce.instruction_lines(root):
+        text = enforce.norm_text(line)
+        if len(text) > 12 and difflib.SequenceMatcher(None, _norm(text), target).ratio() >= DUPLICATE_RATIO:
+            return source, text
+    return ()
+
+
 def related(data: dict, text: str, limit: int = 5, exclude=()) -> list:
     """Active rules sharing enough keywords with text, best first (deterministic, no model)."""
     words = keywords(text)
@@ -228,6 +239,9 @@ def add_rule(root: str, fields: dict, also: bool = False) -> AddResult:
         dup = find_duplicate(data, rule)
         if dup is not None:
             return AddResult("duplicate", dup)
+        written = written_duplicate(root, rule["statement"])
+        if written:  # already a line in CLAUDE.md / rules files: one surface per rule (J5)
+            return AddResult("duplicate", {"id": written[0], "statement": written[1]})
 
         unknown = [i for i in rule["supersedes"] if not any(r["id"] == i for r in data["rules"])]
         if unknown:

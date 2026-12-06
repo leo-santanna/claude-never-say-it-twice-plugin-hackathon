@@ -15,8 +15,9 @@ from . import util
 
 MAX_FAILURES = 5
 ERR_CHARS = 160
-_TRIVIAL = re.compile(r"^\s*(?:ls|cat|head|tail|grep|rg|find|echo|cd|pwd|which|type|wc|git\s+(?:status|log|diff|show|branch)"
-                      r"|sed\s+-n|true|false|clear|env|printenv)\b")
+_TRIVIAL = re.compile(r"^\s*(?:ls|cat|head|tail|grep|rg|find|echo|printf|cd|pwd|which|type|wc|file|stat|sort|uniq|"
+                      r"git\s+(?:status|log|diff|show|branch)|sed\s+-n|true|false|clear|env|printenv|for\b|do\b|done\b|"
+                      r"while\b|if\b|then\b|else\b|fi\b|\[|test\s+-|exit\b|\w+=\S*\s*$)")
 _INTENT = {"test", "tests", "spec", "build", "lint", "start", "dev", "serve", "server", "migrate", "migration", "deploy",
            "install", "check", "format", "fmt", "typecheck", "compile", "run", "bundle", "seed", "e2e", "integration",
            "unit"}
@@ -31,6 +32,20 @@ _FAILED = re.compile(r"(?im)^\s*(?:npm\s+ERR!|error:|fatal:|traceback\b|\w*error
 def looks_failed(output: str) -> bool:
     """A command whose exit status was hidden (`cmd; echo $?`, `|| true`) but whose output shows it failed."""
     return bool(output) and _FAILED.search(output[-4000:]) is not None
+
+
+def _segs(cmd: str) -> list:
+    return [x.strip() for x in re.split(r"&&|\|\||[;|\n]", cmd or "") if x.strip()]
+
+
+def _core(cmd: str) -> str:
+    """The command without read-only/navigation segments: `cat README.md && npm test | tail` -> `npm test`."""
+    return " ".join(x for x in _segs(cmd) if not _TRIVIAL.search(x))
+
+
+def _trivial(cmd: str) -> bool:
+    """Only read-only/navigation segments (`cat x && ls`); `cat package.json && npm test` is not trivial."""
+    return bool(_segs(cmd)) and not _core(cmd)
 
 
 def _words(cmd: str) -> set:
@@ -57,7 +72,8 @@ def clean_command(cmd: str) -> str:
 
 def related(failed: str, ok: str) -> bool:
     """Same tool, or the same intent word (test/build/lint/...), and not the very same command."""
-    if " ".join(failed.split()) == " ".join(ok.split()):
+    failed, ok = _core(failed), _core(ok)
+    if not failed or not ok or " ".join(failed.split()) == " ".join(ok.split()):
         return False
     if _head(failed) and _head(failed) == _head(ok):
         return True
@@ -73,7 +89,7 @@ def short_error(text: str, root: str) -> str:
 
 
 def note_failure(root: str, session: str, command: str, error: str) -> None:
-    if not command or _TRIVIAL.search(command):
+    if not command or _trivial(command):
         return
     with util.locked(root):
         data = _state.load(root)
@@ -87,7 +103,7 @@ def note_failure(root: str, session: str, command: str, error: str) -> None:
 def match_success(root: str, session: str, command: str) -> dict:
     """If this successful command resolves an earlier failure in the session, pop and return it, and arm the
     Stop backstop (strong signal) with the lesson as its quote."""
-    if not command or _TRIVIAL.search(command):
+    if not command or _trivial(command):
         return {}
     data = _state.load(root)
     sess = data["sessions"].get(session) or {}

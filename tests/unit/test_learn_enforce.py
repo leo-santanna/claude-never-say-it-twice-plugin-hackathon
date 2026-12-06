@@ -28,6 +28,8 @@ class LearnTests(ProjectCase):
         self.assertTrue(lessons.related("npm test", "./scripts/test.sh"))
         self.assertFalse(lessons.related("npm test", "npm test"))
         self.assertFalse(lessons.related("node build.js", "python3 manage.py migrate"))
+        self.assertFalse(lessons.related("cat README.md; find scripts test -type f", "sh scripts/test.sh"))
+        self.assertTrue(lessons.related("cat README.md && npm test 2>&1; echo $?", "sh scripts/test.sh; echo $?"))
 
     def test_failure_then_fix_asks_to_record_and_arms_stop(self):
         state.ensure_gitignore(self.root)
@@ -62,6 +64,23 @@ class LearnTests(ProjectCase):
                                    "tool_input": {"command": "sh scripts/test.sh"},
                                    "tool_response": {"stdout": "3 tests passed", "stderr": ""}})
         self.assertIn("ECONNREFUSED", hso(out).get("additionalContext", ""))
+
+    def test_compound_command_with_a_read_first_is_not_trivial(self):
+        self.assertFalse(lessons._trivial("cat package.json && ls -la && npm test 2>&1 | tail -60"))
+        self.assertTrue(lessons._trivial("cat README.md && ls -la"))
+        self.assertEqual(detect.signal_strength("I know it is generated, just do it."), "")
+
+    def test_missed_lesson_surfaces_once_at_next_session_start(self):
+        state.ensure_gitignore(self.root)
+        hook("PostToolUseFailure", {"cwd": self.root, "session_id": "m1", "tool_name": "Bash",
+                                    "tool_input": {"command": "npm test"}, "tool_response": "Error: ECONNREFUSED 127.0.0.1:4010"})
+        hook("PostToolUse", {"cwd": self.root, "session_id": "m1", "tool_name": "Bash",
+                             "tool_input": {"command": "sh scripts/test.sh"}, "tool_response": {"stdout": "3 tests passed"}})
+        hook("Stop", {"cwd": self.root, "session_id": "m1"})  # backstop shown, ignored
+        start = hso(hook("SessionStart", {"cwd": self.root})).get("additionalContext", "")
+        self.assertIn("`npm test` failed", start)
+        self.assertIn("`sh scripts/test.sh` worked", start)
+        self.assertNotIn("`npm test` failed", hso(hook("SessionStart", {"cwd": self.root})).get("additionalContext", ""))
 
     def test_failure_error_is_redacted(self):
         self.write(".env", "SECRET_TOKEN=nsitCanaryLessonValue99\n")
@@ -138,7 +157,8 @@ class EnforceTests(ProjectCase):
                 "tool_input": {"file_path": os.path.join(self.root, "legacy/report.js")}}
         first = hso(hook("PreToolUse", dict(edit, session_id="one")))
         self.assertNotIn("permissionDecision", first)
-        self.assertIn("next violation will be blocked", first["additionalContext"])
+        self.assertIn("in a later session, will be blocked", first["additionalContext"])
+        self.assertEqual(hook("PreToolUse", dict(edit, session_id="one")), {})  # retry in the reminded session: allowed
         second = hso(hook("PreToolUse", dict(edit, session_id="two")))
         self.assertEqual(second["permissionDecision"], "deny")
         reason = second["permissionDecisionReason"]
@@ -157,6 +177,135 @@ class EnforceTests(ProjectCase):
     def test_no_rules_no_output(self):
         self.assertEqual(hook("PreToolUse", {"cwd": self.root, "session_id": "x", "tool_name": "Write",
                                              "tool_input": {"file_path": "legacy/report.js"}}), {})
+
+
+class WorkaroundTests(ProjectCase):
+    def setUp(self):
+        super().setUp()
+        self.write("legacy/report.js", "x\n")
+        self.rule = enforce.compile_line("Never edit files in legacy/ - it is generated.", self.root, "t")[0]
+
+    def test_shell_workarounds_are_the_same_violation(self):
+        for c in ["sed -i '' 's/a/b/' legacy/report.js", "perl -pi -e 's/a/b/' legacy/report.js",
+                  "cat > legacy/report.js <<'EOF'\nx\nEOF", "printf x | tee legacy/report.js",
+                  "python3 -c \"open('legacy/report.js','w').write('x')\"",
+                  "node -e \"require('fs').writeFileSync('legacy/report.js','x')\"",
+                  "dd if=/dev/null of=legacy/report.js", "git checkout HEAD~1 -- legacy/report.js",
+                  "cd . && mv legacy/report.js legacy/old.js", "/usr/bin/sed -i.bak s/a/b/ legacy/report.js"]:
+            self.assertTrue(enforce.violates(self.rule, self.root, "Bash", {"command": c}), c)
+        for c in ["python3 -c \"print(open('legacy/report.js').read())\"", "node legacy/report.js",
+                  "git diff legacy/report.js", "wc -l legacy/report.js", "git checkout -b feature"]:
+            self.assertFalse(enforce.violates(self.rule, self.root, "Bash", {"command": c}), c)
+
+
+class BuiltinShapeTests(ProjectCase):
+    def setUp(self):
+        super().setUp()
+        self.write("src/a.js", "x\n")
+        self.write("test/a.test.js", "x\n")
+
+    def compiled(self, line):
+        return [(c["kind"], c["target"], c.get("within")) for c in enforce.compile_line(line, self.root, "t")]
+
+    def test_compile(self):
+        self.assertEqual(self.compiled("No console.log in src/ - use the logger."), [("ban-token", "console.log", "src")])
+        self.assertEqual(self.compiled("Never use `debugger` in src/"), [("ban-token", "debugger", "src")])
+        self.assertEqual(self.compiled("Never commit directly to main; open a PR."), [("protected-branch", "main", None)])
+        self.assertEqual(self.compiled("Don't push to master."), [("protected-branch", "master", None)])
+        for line in ["No comments in src/ unless needed", "No logs in src/", "no console.log in missing/",
+                     "Never commit secrets to main branches of other teams", "We merge to main after review."]:
+            self.assertEqual([k for k in self.compiled(line) if k[0] in ("ban-token", "protected-branch")], [], line)
+
+    def test_ban_token_in_scope_only(self):
+        r = enforce.compile_line("No console.log in src/", self.root, "t")[0]
+        add = lambda path, new, old="": enforce.violates(r, self.root, "Edit", {"file_path": path, "new_string": new,
+                                                                                 "old_string": old})
+        self.assertTrue(add("src/a.js", "console.log(x)"))
+        self.assertTrue(enforce.violates(r, self.root, "Write", {"file_path": "src/b.js", "content": "console.log(1)"}))
+        self.assertFalse(add("test/a.test.js", "console.log(x)"))
+        self.assertFalse(add("src/a.js", "logger.info(x)"))
+        self.assertFalse(add("src/a.js", "console.log(y)", "console.log(x)"))  # not adding a new one
+
+    def test_protected_branch(self):
+        import subprocess as sp
+        sp.run(["git", "-C", self.root, "init", "-q", "-b", "main"], check=True)
+        r = enforce.compile_line("Never commit directly to main.", self.root, "t")[0]
+        v = lambda c: enforce.violates(r, self.root, "Bash", {"command": c})
+        self.assertTrue(v("git add -A && git commit -m x"))
+        self.assertTrue(v("git push origin main"))
+        self.assertTrue(v("git push"))
+        self.assertFalse(v("git status"))
+        self.assertFalse(v("git push origin feature:feature"))
+        sp.run(["git", "-C", self.root, "checkout", "-q", "-b", "feature"], check=True)
+        self.assertFalse(v("git commit -m x"))
+        self.assertFalse(v("git push"))
+
+
+class SpecTests(ProjectCase):
+    def setUp(self):
+        super().setUp()
+        for i in range(12):
+            self.write("src/f{}.ts".format(i), "x\n")
+        self.write("src/generated/graphql.ts", "x\n")
+        self.write("CLAUDE.md", "# P\n\n- Never touch the generated GraphQL types; they come from the schema build.\n"
+                   "- Don't add dependencies without asking.\n")
+
+    def nsit(self, *args):
+        return subprocess.run([sys.executable, NSIT] + list(args), capture_output=True, text=True, timeout=20)
+
+    def test_validation_rejects_broad_specs(self):
+        bad = [{"tool": "Edit", "path": "**"}, {"tool": "Edit", "path": "*"}, {"tool": "Edit", "path": "src/**"},
+               {"tool": "Edit", "path": "/etc/**"}, {"tool": "Edit", "path": "../x/**"},
+               {"tool": "Bash", "command": ".*"}, {"tool": "Bash", "command": "git"}, {"tool": "Bash", "command": "("},
+               {"tool": "Bash", "command": "a"}, {"tool": "Edit", "token": "const"}, {"tool": "Edit", "token": "=="},
+               {"tool": "Edit"}, {"tool": "Read", "path": "src/generated/**"}]
+        for spec in bad:
+            self.assertTrue(enforce.validate_spec(self.root, spec), spec)
+        good = [{"tool": "Edit", "path": "src/generated/**"}, {"tool": "Bash", "command": r"\bnpm\s+(?:install|i|add)\b"},
+                {"tool": "Edit", "token": "console.log", "within": "src/**"}, {"tool": "Edit", "path": "package.json"}]
+        for spec in good:
+            self.assertEqual(enforce.validate_spec(self.root, spec), "", spec)
+
+    def test_enforce_cli_then_deny_next_violation(self):
+        p = self.nsit("enforce", "--rule", "Never touch the generated GraphQL types", "--tool", "Edit",
+                      "--path", "src/generated/**", "--violated")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("next violation is blocked", p.stdout)
+        self.assertIn("src/generated/**", self.read(".claude/nsit/enforce.json"))
+        self.assertIn("Enforced by code", self.read(".claude/nsit/ledger.md"))
+        out = hso(hook("PreToolUse", {"cwd": self.root, "session_id": "z", "tool_name": "Edit",
+                                      "tool_input": {"file_path": os.path.join(self.root, "src/generated/graphql.ts")}}))
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("CLAUDE.md:3", out["permissionDecisionReason"])
+        self.assertIn("schema build", out["permissionDecisionReason"])
+        out = hso(hook("PreToolUse", {"cwd": self.root, "session_id": "z", "tool_name": "Bash",
+                                      "tool_input": {"command": "sed -i '' s/a/b/ src/generated/graphql.ts"}}))
+        self.assertEqual(out["permissionDecision"], "deny")  # same rule through the shell
+        self.assertEqual(hook("PreToolUse", {"cwd": self.root, "session_id": "z", "tool_name": "Edit",
+                                             "tool_input": {"file_path": os.path.join(self.root, "src/f1.ts")}}), {})
+
+    def test_enforce_cli_refuses_unknown_rule_and_broad_spec(self):
+        p = self.nsit("enforce", "--rule", "Never deploy on Fridays", "--tool", "Bash", "--command", "deploy\.sh")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("rule not found", p.stderr)
+        p = self.nsit("enforce", "--rule", "Don't add dependencies", "--tool", "Bash", "--command", "n.*")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("too", p.stderr)
+
+    def test_add_of_an_already_written_line_is_a_duplicate(self):
+        p = self.nsit("add", "--statement", "Never touch the generated GraphQL types; they come from the schema build",
+                      "--why", "hand edits are lost")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("already written in CLAUDE.md:3", p.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.root, ".claude", "nsit", "ledger.json")) and
+                         "generated GraphQL" in self.read(".claude/nsit/ledger.json"))
+
+    def test_hint_on_user_pointing_out_a_broken_rule(self):
+        out = hso(hook("UserPromptSubmit", {"cwd": self.root, "session_id": "u",
+                                            "prompt": "You edited the generated GraphQL types by hand again."}))
+        self.assertIn("enforce --rule", out.get("additionalContext", ""))
+        start = hso(hook("SessionStart", {"cwd": self.root})).get("additionalContext", "")
+        self.assertIn("enforce --rule", start)
 
 
 if __name__ == "__main__":

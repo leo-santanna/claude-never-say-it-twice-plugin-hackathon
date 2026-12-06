@@ -43,7 +43,7 @@ provide propose suggest choose pick decide confirm estimate plan outline continu
 _REQUEST = re.compile(r"(?i)^\s*(?:(?:please|pls|now|then|also|ok|okay|and|so),?\s+)*(?:"
                       + "|".join(_REQUEST_VERBS)
                       + r"|can|could|would|will|should\s+(?:we|i|you)|let'?s(?!\s+(?:standardi[sz]e|stick|always|never|keep))"
-                      r"|i\s+(?:want|need|would\s+like)|is|are|do|does|did|what|why|where|how|when(?!\s+(?:writing|adding|"
+                      r"|i\s+(?:want|need|would\s+like|know|get\s+it|understand|reali[sz]e|see)|just|is|are|do|does|did|what|why|where|how|when(?!\s+(?:writing|adding|"
                       r"creating|touching|changing))|who|which)\b")
 _PROBLEM = re.compile(r"(?i)\b(?:fail(?:s|ing|ed)?|crash(?:es|ed|ing)?|errors?|broken|bug|doesn'?t\s+work|"
                       r"does\s+not|isn'?t\s+working|slow|wrong|weird|stuck|hangs?)\b")

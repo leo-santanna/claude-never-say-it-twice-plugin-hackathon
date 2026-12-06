@@ -113,13 +113,55 @@ def take_unshown(root: str, session: str, ids: list) -> list:
     return new
 
 
-def count_violation(root: str, key: str, rule: dict) -> int:
-    """Increment and return the cross-session violation count of an enforced rule."""
+def count_violation(root: str, key: str, rule: dict, session: str = "") -> tuple:
+    """Record a violation of an enforced rule in this session. Returns (prior, first_in_session): prior = how many
+    OTHER sessions (or user/Claude reports) already broke it. Repeats inside the violating session are one violation."""
     with util.locked(root):
         data = load(root)
         v = data.setdefault("violations", {})
         rec = v.setdefault(key, {"count": 0, "rule": rule.get("rule", ""), "source": rule.get("source", "")})
+        sessions = rec.setdefault("sessions", [])
+        sid = session or "?"
+        first = sid not in sessions
+        if first:
+            sessions.append(sid)
+            rec["sessions"] = sessions[-20:]
         rec["count"] = int(rec.get("count", 0)) + 1
         rec["last"] = util.now_iso()
         save(root, data)
+    return len([x for x in sessions if x != sid]), first
+
+
+def mark_violated(root: str, key: str, rule: dict) -> int:
+    """A broken rule reported by Claude or the user: the count becomes at least 1 (next violation is denied)."""
+    with util.locked(root):
+        data = load(root)
+        v = data.setdefault("violations", {})
+        rec = v.setdefault(key, {"count": 0, "rule": rule.get("rule", ""), "source": rule.get("source", "")})
+        rec["count"] = max(1, int(rec.get("count", 0)))
+        rec.setdefault("sessions", []).append("reported:" + util.now_iso())
+        rec["last"] = util.now_iso()
+        save(root, data)
     return rec["count"]
+
+
+def violation_counts(root: str) -> dict:
+    return {k: v.get("count", 0) for k, v in (load(root).get("violations") or {}).items()}
+
+
+def take_missed_lessons(root: str) -> list:
+    """Lessons (failed command -> working command) flagged in earlier sessions but never recorded or skipped.
+    Returned once, then marked as surfaced."""
+    if not os.path.exists(util.nsit_path(root, "state.json")):
+        return []
+    with util.locked(root):
+        data = load(root)
+        out = []
+        for sess in data["sessions"].values():
+            if sess.get("kind") == "lesson" and sess.get("signal_at") and not sess.get("surfaced") and \
+                    data.get("last_write", "") < sess["signal_at"]:
+                out.append(sess.get("quote", ""))
+                sess["surfaced"] = True
+        if out:
+            save(root, data)
+    return [q for q in out if q][:3]

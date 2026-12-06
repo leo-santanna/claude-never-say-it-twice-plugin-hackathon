@@ -114,7 +114,7 @@ def scoped_files(rules: list) -> dict:
     return out
 
 
-def ledger_md(data: dict) -> str:
+def ledger_md(data: dict, enforced: list | None = None) -> str:
     rules = data.get("rules", [])
     counts = {k: sum(1 for r in _ledger.active(data) if _ledger.kind(r) == k) for k in ("global", "path", "task", "command")}
     lines = ["# Project memory: audit log (generated, NOT instructions)", "",
@@ -128,6 +128,15 @@ def ledger_md(data: dict) -> str:
              "- Tasks ({task}): in no always-loaded file; a hook shows the rule when a prompt mentions the task.".format(**counts),
              "- Commands ({command}): in no always-loaded file; a hook shows the rule right before a matching shell "
              "command runs.".format(**counts), ""]
+    if enforced:
+        lines += ["## Enforced by code ({})".format(len(enforced)), "",
+                  "Written rules (from CLAUDE.md files or this ledger) that a hook enforces without a model: the first",
+                  "violation gets a reminder, every later one is blocked with the rule, its why, and a request to ask",
+                  "the user to lift it. Violation counts are local (state.json).", ""]
+        for e in enforced:
+            lines.append('- "{}" ({}): {}{}'.format(e["rule"], e["source"], e["what"],
+                                                      " [spec attached by Claude]" if e.get("spec") else ""))
+        lines.append("")
     if not rules:
         lines.append("No rules yet.")
     for status in _ledger.STATUSES:
@@ -187,5 +196,12 @@ def render(root: str, data: dict | None = None) -> list:
             os.unlink(path)
             changed.append(os.path.join(RULES_DIR, name))
 
-    write(os.path.join(util.NSIT_DIR, "ledger.md"), ledger_md(data))
+    from . import enforce as _enforce
+    seen, enforced = set(), []
+    for e in _enforce.compile_project(root, data):
+        what = _enforce.describe(e)
+        if (e["key"], what) not in seen:
+            seen.add((e["key"], what))
+            enforced.append({"rule": e["rule"], "source": e["source"], "what": what, "spec": e["kind"] == "spec"})
+    write(os.path.join(util.NSIT_DIR, "ledger.md"), ledger_md(data, enforced))
     return changed
