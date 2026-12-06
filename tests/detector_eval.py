@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(TESTS), "solution", "scripts"))
 from nsitlib import detect  # noqa: E402
 
 
-SETS = ("decisions.json", "decisions_holdout.json", "decisions_fresh.json")
+SETS = ("decisions.json", "decisions_holdout.json", "decisions_fresh.json", "decisions_blind.json")
 
 
 def evaluate(name: str = "decisions.json") -> dict:

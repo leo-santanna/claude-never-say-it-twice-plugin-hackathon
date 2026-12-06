@@ -82,7 +82,7 @@ class RenderTests(ProjectCase):
         text = self.read("CLAUDE.md")
         block = text[text.index(render.BEGIN): text.index(render.END) + len(render.END)]
         self.assertLessEqual(len(block.splitlines()), render.BLOCK_MAX_LINES)
-        self.assertIn("more active rules in .claude/nsit/ledger.json", block)
+        self.assertIn("more active rules in .claude/nsit/ledger.md", block)
 
     def test_scoped_rules_go_to_rules_dir_only(self):
         add(self.root, sample_rule(statement="Use the query builder, no raw SQL.",

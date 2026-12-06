@@ -206,17 +206,23 @@ def _make_targets(root: str):
     return sorted(set(re.findall(r"(?m)^([A-Za-z0-9_.-]+)\s*:(?!=)", text)))
 
 
-def _closest(name: str, options: list) -> str:
-    m = difflib.get_close_matches(name, options, n=1, cutoff=0.5)
-    return m[0] if m else ""
+def _unique_rename(name: str, options: list) -> str:
+    """A replacement only when it is unambiguous (fixes get auto-accepted): exactly one option that keeps the
+    name's stem (lint:legacy -> lint, test-unit -> test:unit) or exactly one very close spelling."""
+    def stem(x):
+        return re.split(r"[:._-]", x.lower())
+    keep = [o for o in options if stem(o)[0] == stem(name)[0] or o.lower().replace("-", ":") == name.lower().replace("-", ":")]
+    if len(keep) == 1:
+        return keep[0]
+    close = [o for o in options if difflib.SequenceMatcher(None, name.lower(), o.lower()).ratio() >= 0.8]
+    return close[0] if len(close) == 1 else ""
 
 
 def _path_fix(token: str, files: list) -> str:
+    """Only a moved file: exactly one file in the project with the same name."""
     base = os.path.basename(token)
     same = [f for f in files if os.path.basename(f) == base]
-    if same:
-        return min(same, key=len)
-    return _closest(token, files)
+    return same[0] if len(same) == 1 else ""
 
 
 def _candidates(line: str) -> list:
@@ -234,7 +240,7 @@ def scan_text(root: str, text: str, label: str, ctx: dict) -> list:
                 scripts = ctx["scripts"]
                 if scripts is None or script in scripts or (not run and script in _PKG_BUILTINS):
                     continue
-                fix = _closest(script, list(scripts))
+                fix = _unique_rename(script, list(scripts))
                 findings.append({"where": "{}:{}".format(label, n), "token": "{} {}{}".format(tool, run, script),
                                  "problem": "package.json has no script '{}' (scripts: {})".format(
                                      script, ", ".join(sorted(scripts)) or "none"),
@@ -242,7 +248,7 @@ def scan_text(root: str, text: str, label: str, ctx: dict) -> list:
             for target in _MAKE_CMD.findall(chunk):
                 targets = ctx["make"]
                 if targets is not None and target not in targets:
-                    fix = _closest(target, targets)
+                    fix = _unique_rename(target, targets)
                     findings.append({"where": "{}:{}".format(label, n), "token": "make " + target,
                                      "problem": "the Makefile has no target '{}'".format(target),
                                      "fix": "make " + fix if fix else "", "line": line.strip()})

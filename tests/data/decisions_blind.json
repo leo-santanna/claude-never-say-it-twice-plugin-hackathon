@@ -1,0 +1,165 @@
+{
+ "_note": "Blind set: written by a fresh subagent with no access to the detector code or other test sets, from the label definition only (2026-12-06). Evaluated once; never used for tuning. Its numbers are the ones to quote.",
+ "items": [
+  [
+   1,
+   "btw, timestamps are UTC everywhere, the servers are in Frankfurt and we got burned by DST last year"
+  ],
+  [
+   0,
+   "add a unit test for the parseInvoice function covering the empty-line case"
+  ],
+  [
+   1,
+   "no, that's wrong. the integration tests need DATABASE_URL pointing at the docker postgres, not sqlite. sqlite doesn't support our jsonb columns"
+  ],
+  [
+   0,
+   "why is the webpack build taking 4 minutes now? it used to be under one"
+  ],
+  [
+   1,
+   "We use pnpm in this monorepo, never npm or yarn. Please don't commit a package-lock.json again."
+  ],
+  [
+   0,
+   "write a helper that never returns null, return an empty list instead"
+  ],
+  [
+   1,
+   "can you fix the typo in the header component? also fyi all user-facing strings go through i18n now, no hardcoded english in JSX"
+  ],
+  [
+   0,
+   "the login page crashes on submit when the email field has a trailing space"
+  ],
+  [
+   1,
+   "Marta decided last sprint that all new endpoints are versioned under /api/v2. v1 is frozen."
+  ],
+  [
+   0,
+   "list the naming conventions you can find in this repo"
+  ],
+  [
+   1,
+   "migrations are append-only. never edit an existing alembic revision, always make a new one, even for a one-character fix"
+  ],
+  [
+   0,
+   "can you always show me the diff before you apply changes in this session? just for today"
+  ],
+  [
+   1,
+   "actually stop, we don't use Redux anymore, the team moved everything to Zustand in March. please rewrite that with a store hook"
+  ],
+  [
+   0,
+   "is there a rule in eslint that catches unused imports?"
+  ],
+  [
+   1,
+   "prod deploys only happen tues/thurs via the release pipeline, nobody runs terraform apply against prod from a laptop"
+  ],
+  [
+   0,
+   "refactor the payment retry loop so it never retries more than 3 times"
+  ],
+  [
+   1,
+   "fyi the iOS app targets iOS 16 minimum, so feel free to use NavigationStack but not anything newer than that"
+  ],
+  [
+   0,
+   "what does the `strict` flag in tsconfig actually do?"
+  ],
+  [
+   1,
+   "Please note: monetary amounts are stored as integer cents in the database. Floats for money are not acceptable anywhere in the codebase."
+  ],
+  [
+   0,
+   "rename getUserData to fetchUserProfile across the frontend"
+  ],
+  [
+   1,
+   "the kafka topics are owned by the platform team, we only consume. don't create topics from our service code, file a request instead"
+  ],
+  [
+   0,
+   "the nightly airflow DAG failed again with a timeout on the s3 sensor, can you look at the logs?"
+  ],
+  [
+   1,
+   "ok that works, thanks. going forward put new python modules under src/ not the repo root, we switched to the src layout"
+  ],
+  [
+   0,
+   "should we use Postgres or MongoDB for the analytics events? give me pros and cons"
+  ],
+  [
+   1,
+   "nope, wrong env file. local dev reads .env.local, .env is only for CI and it's generated, don't edit it by hand"
+  ],
+  [
+   0,
+   "generate a CONVENTIONS section for the README based on what you see in the code"
+  ],
+  [
+   1,
+   "commits follow conventional commits (feat:, fix:, chore:) because the changelog is generated from them"
+  ],
+  [
+   0,
+   "make the dropdown close when the user clicks outside it"
+  ],
+  [
+   1,
+   "we decided to keep feature flags in LaunchDarkly only, no env-var flags. Ana signed off on that in the arch review"
+  ],
+  [
+   0,
+   "can you never mind the last thing and instead bump the react version to 18.3?"
+  ],
+  [
+   1,
+   "add pagination to the orders list. and heads up, API page size is capped at 100 server-side, so don't let the client request more"
+  ],
+  [
+   0,
+   "Why does the Android emulator keep losing network after sleep?"
+  ],
+  [
+   1,
+   "dbt models in the marts folder must have a unique test and a not_null test on the primary key, CI rejects them otherwise"
+  ],
+  [
+   0,
+   "delete the old screenshot files in the assets/tmp folder"
+  ],
+  [
+   1,
+   "the staging cluster runs arm64 nodes, so docker images must be built multi-arch or they won't schedule"
+  ],
+  [
+   0,
+   "write a regex that always matches ISO 8601 dates with timezone offsets"
+  ],
+  [
+   1,
+   "just so you know, we don't log request bodies, ever, they can contain health data. log the request id and route only"
+  ],
+  [
+   0,
+   "the CSV export puts the columns in the wrong order for German locale users"
+  ],
+  [
+   1,
+   "Tabs, not spaces, in the Go code (gofmt handles it) but 2 spaces in all the YAML, the helm linter is picky"
+  ],
+  [
+   0,
+   "what's the convention for naming branches here? I forgot"
+  ]
+ ]
+}

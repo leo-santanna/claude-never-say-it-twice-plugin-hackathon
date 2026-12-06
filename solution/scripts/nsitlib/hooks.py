@@ -54,12 +54,13 @@ def _emit(event: str, context: str, budget: int) -> dict:
 def _stale_notice(findings: list) -> str:
     lines = ["Possibly stale project instructions (checked against the code at session start):"]
     for f in findings[:6]:
-        fix = "; proposed fix: {}".format(f["fix"]) if f.get("fix") else ""
-        lines.append("- {} `{}`: {}{}".format(f["where"], f["token"], f["problem"], fix))
+        fix = "proposed fix: `{}`".format(f["fix"]) if f.get("fix") else "no replacement found"
+        lines.append("- {} `{}`: {}; {}".format(f["where"], f["token"], f["problem"], fix))
     if len(findings) > 6:
         lines.append("- ... {} more".format(len(findings) - 6))
-    lines.append("Tell the user what is stale and update those lines with the proposed fix (they accept such fixes); "
-                 "for never-say-it-twice rules record the corrected rule with --supersedes <id>.")
+    lines.append("Tell the user what is stale. Update lines that have a proposed fix (it is unambiguous: a moved file or "
+                 "renamed script). For 'no replacement found', do not guess: ask the user what the line should say. "
+                 "For never-say-it-twice rules record the corrected rule with --supersedes <id>.")
     return "\n".join(lines)
 
 
