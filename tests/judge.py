@@ -66,7 +66,7 @@ def judge(project: str, model: str = "haiku", claude: str = "claude", env: dict 
     if not files.strip():
         return {"pass": False, "issues": ["the plugin kept nothing"]}
     cmd = claude.split() + ["-p", RUBRIC + files, "--model", model, "--output-format", "json",
-                            "--setting-sources", "", "--tools", ""]
+                            "--setting-sources", "", "--tools", "", "--max-turns", "2", "--max-budget-usd", "0.25"]
     env = dict(env if env is not None else os.environ)
     env["NSIT_CHILD"] = "1"
     with tempfile.TemporaryDirectory(prefix="nsit-judge-") as cwd:

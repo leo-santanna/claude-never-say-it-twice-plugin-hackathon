@@ -155,15 +155,26 @@ def _lift_how(rule: dict) -> str:
     return "If the user lifts it, remove or reword that line in {} as they say.".format(src.rsplit(":", 1)[0])
 
 
-def _enforce(payload: dict, root: str, data) -> dict:
+def _enforce(payload: dict, root: str, data, rules: list | None = None) -> dict:
     """J6: a written prohibition broken again -> remind the first time, deny every later time."""
-    from . import enforce, state
+    from . import enforce
     tool = payload.get("tool_name") or ""
-    hits = enforce.check(root, tool, payload.get("tool_input") or {}, data)
+    ti = payload.get("tool_input") or {}
+    rules = enforce.compile_project(root, data) if rules is None else rules
+    hits = [r for r in rules if enforce.violates(r, root, tool, ti)]
     if not hits:
         return {}
     rule = hits[0]
-    turn = payload.get("prompt_id") or payload.get("session_id") or ""
+    return _violation(payload, root, rule)
+
+
+def _turn(payload: dict) -> str:
+    return payload.get("prompt_id") or payload.get("session_id") or ""
+
+
+def _violation(payload: dict, root: str, rule: dict) -> dict:
+    from . import state
+    turn = _turn(payload)
     prior, first = state.count_violation(root, rule["key"], rule, turn)
     why = " Why: {}.".format(rule["why"]) if rule.get("why") and rule["why"] not in rule["rule"] else ""
     if not prior:
@@ -199,11 +210,17 @@ def _missing_requirement(rule: dict, command: str) -> bool:
 def pre_tool_use(payload: dict, root: str) -> dict:
     """J6 enforcement for edits and shell commands; J3 moment rules before a matching shell command."""
     from . import ledger, render, state
+    from . import enforce, guard
     has_ledger = os.path.exists(util.nsit_path(root, "ledger.json"))
     data = ledger.load(root) if has_ledger else None
-    out = _enforce(payload, root, data)
+    rules = enforce.compile_project(root, data)
+    out = _enforce(payload, root, data, rules)
     if out.get("hookSpecificOutput", {}).get("permissionDecision") == "deny":
         return out
+    if payload.get("tool_name") == "Bash":  # defense in depth: fingerprint protected files, compare after
+        ti = payload.get("tool_input") or {}
+        guard.before(root, payload.get("tool_use_id") or "", rules,
+                     caught=any(enforce.violates(r, root, "Bash", ti) for r in rules))
     if payload.get("tool_name") != "Bash" or not has_ledger:
         return out
     command = (payload.get("tool_input") or {}).get("command", "")
@@ -230,13 +247,16 @@ def post_tool_use_failure(payload: dict, root: str) -> dict:
     resp = payload.get("tool_response")
     err = resp if isinstance(resp, str) else (resp or {}).get("error") or (resp or {}).get("stderr") or str(resp or "")
     lessons.note_failure(root, payload.get("session_id") or "", (payload.get("tool_input") or {}).get("command", ""), err)
-    return {}
+    return _guard_after(payload, root)  # a failing command may still have changed a protected file
 
 
 def post_tool_use(payload: dict, root: str) -> dict:
     """J4: a command that works after a related failure -> ask Claude to record how the project really works."""
     if payload.get("tool_name") != "Bash":
         return {}
+    guarded = _guard_after(payload, root)
+    if guarded:
+        return guarded
     from . import lessons
     command = (payload.get("tool_input") or {}).get("command", "")
     resp = payload.get("tool_response")
@@ -257,6 +277,38 @@ def post_tool_use(payload: dict, root: str) -> dict:
             '  {c} add --statement "Run `{g}`, not `{b}`" --why "{e}" --who "learned from a failed command"\n'
             "Only if the failure was your own typo or a transient glitch (network, flaky test), run instead: {c} skip").format(
                 b=bad, g=good, e=hit["err"].replace('"', "'"), c=_cmd())
+    return _emit("PostToolUse", text, EVENT_TOKENS)
+
+
+def _guard_after(payload: dict, root: str) -> dict:
+    """A shell command changed a protected file although the parser did not catch it: count it as a violation."""
+    from . import guard, state
+    if not os.path.exists(util.nsit_path(root, guard.SNAP_FILE)):
+        return {}
+    from . import enforce, ledger
+    has_ledger = os.path.exists(util.nsit_path(root, "ledger.json"))
+    hits = guard.after(root, payload.get("tool_use_id") or "", enforce.compile_project(
+        root, ledger.load(root) if has_ledger else None))
+    if not hits:
+        return {}
+    rule, files = hits[0]
+    prior, first = state.count_violation(root, rule["key"], rule, _turn(payload))
+    if not prior and not first:
+        return {}  # already flagged in this user turn
+    shown = ", ".join(files[:5]) + (" (+{} more)".format(len(files) - 5) if len(files) > 5 else "")
+    why = " Why: {}.".format(rule["why"]) if rule.get("why") and rule["why"] not in rule["rule"] else ""
+    restore = "Restore it now (`git checkout -- <file>` for tracked files, delete files you created)"
+    if not prior:
+        text = ('never-say-it-twice: that command changed {f}, which the project rule "{r}" ({s}) protects.{w} '
+                "If the user explicitly asked for exactly this change, keep it and mention the rule to them; otherwise "
+                "{rs} and do it the project's way. Any later violation (next request or session) will be blocked.").format(
+                    f=shown, r=rule["rule"], s=rule["source"], w=why, rs=restore[0].lower() + restore[1:])
+    else:
+        text = ('Blocked by never-say-it-twice: that command changed {f}, which the project rule "{r}" ({s}) protects.{w} '
+                "The rule was already broken {n} before, so it is enforced. {rs}, do not work around it, and ask the "
+                "user to lift the rule if the change is really needed. {lift}").format(
+                    f=shown, r=rule["rule"], s=rule["source"], w=why, rs=restore,
+                    n="once" if prior == 1 else "{} times".format(prior), lift=_lift_how(rule))
     return _emit("PostToolUse", text, EVENT_TOKENS)
 
 
@@ -308,7 +360,8 @@ def _metrics(root: str, event: str, ms: float, out: dict, session: str = "") -> 
     rec = {"t": util.now_iso(), "event": event, "session": session, "ms": round(ms, 2),
            "blocked": (out or {}).get("decision") == "block", "denied": hso.get("permissionDecision") == "deny"
            and hso.get("permissionDecisionReason", "").startswith("Blocked by"),
-           "held": hso.get("permissionDecision") == "deny" and not hso.get("permissionDecisionReason", "").startswith("Blocked by"), "rules": sorted(set(re.findall(r"\[(r\d{4})\]", ctx))),
+           "held": hso.get("permissionDecision") == "deny" and not hso.get("permissionDecisionReason", "").startswith("Blocked by"),
+           "guarded": " that command changed " in ctx[:80], "rules": sorted(set(re.findall(r"\[(r\d{4})\]", ctx))),
            "injected_chars": len(ctx), "injected_tokens": util.approx_tokens(ctx) if ctx else 0}
     try:
         os.makedirs(util.nsit_path(root), exist_ok=True)

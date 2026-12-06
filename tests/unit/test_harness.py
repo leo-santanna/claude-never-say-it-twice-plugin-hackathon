@@ -35,6 +35,30 @@ class HarnessTests(unittest.TestCase):
         self.assertIn("RESULT smoke: 2/2 passed", p.stdout)
         self.assertEqual(os.listdir(self.lab), [])  # passing tries cleaned up
 
+    def test_sessions_are_capped(self):
+        out = harness.run_session([sys.executable, STUB], "hi", self.lab, "default", 30)
+        self.assertTrue(out["ok"], out)  # the stub refuses a session without --max-turns / --max-budget-usd
+        self.assertEqual(harness.MAX_TURNS, 25)
+
+    def test_usage_limit_stops_without_retry(self):
+        os.environ["FAKE_CLAUDE_MODE"] = "limit"
+        try:
+            p = self.run_harness("--tries", "3")
+        finally:
+            os.environ.pop("FAKE_CLAUDE_MODE")
+        self.assertEqual(p.returncode, 4, p.stdout + p.stderr)
+        self.assertIn("USAGE LIMIT in try 1: stopped", p.stdout)
+        self.assertNotIn("try 2", p.stdout)
+
+    def test_turn_cap_is_a_failure(self):
+        os.environ["FAKE_CLAUDE_MODE"] = "max_turns"
+        try:
+            p = self.run_harness()
+        finally:
+            os.environ.pop("FAKE_CLAUDE_MODE")
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("CAP HIT (error_max_turns)", p.stdout)
+
     def test_keep_leaves_project_with_result(self):
         p = self.run_harness("--keep")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)

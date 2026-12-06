@@ -102,6 +102,36 @@ def decision_sentences(prompt: str) -> list:
     return [x for x in _sentences(" ".join((prompt or "").split())) if sentence_is_decision(x)]
 
 
+_REASON = re.compile(r"(?i)\b(?:because|since|so that|so we|otherwise|due to|the reason)\b|^(?:that's why|this is why|that is why)\b")
+MERGE_EXTRA = 120  # a decision plus its neighbouring reason may run this much over the quote limit
+
+
+def _cut(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
+
+
+def decision_units(prompt: str, limit: int = 200) -> tuple:
+    """(per-decision quotes, whole-message quote). A decision sentence without a reason takes the neighbouring
+    sentence that gives one ("Heads-up: we're moving off pnpm." + "..., because the CI image only ships npm.")."""
+    sents = _sentences(" ".join((prompt or "").split()))
+    groups = []
+    for i, s in enumerate(sents):
+        if not sentence_is_decision(s):
+            continue
+        idx = [i]
+        if not _REASON.search(s):
+            for j in (i + 1, i - 1):
+                # a previous sentence that is itself a decision keeps its reason for itself
+                if 0 <= j < len(sents) and _REASON.search(sents[j]) and not sents[j].endswith("?") and \
+                        not (j < i and sentence_is_decision(sents[j])) and len(s) + len(sents[j]) < limit + MERGE_EXTRA:
+                    idx = sorted([i, j])
+                    break
+        groups.append(idx)
+    units = [_cut(" ".join(sents[k] for k in g), limit + MERGE_EXTRA) for g in groups]
+    used = sorted({k for g in groups for k in g}) or ([0] if sents else [])
+    return units, _cut(" ".join(sents[k] for k in used), limit + MERGE_EXTRA)
+
+
 def decision_quote(prompt: str, limit: int = 200) -> str:
     """The decision sentence(s) of a prompt, whitespace-collapsed and capped at `limit` chars."""
     sents = _sentences(" ".join((prompt or "").split()))

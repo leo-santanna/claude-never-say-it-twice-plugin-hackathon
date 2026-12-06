@@ -13,7 +13,7 @@ from . import util
 
 STATE_FILE = "state.json"
 IGNORE_FILE = ".gitignore"
-IGNORED = ("state.json", "metrics.jsonl", "errors.log", ".lock", ".nsit-*")
+IGNORED = ("state.json", "snap.json", "metrics.jsonl", "errors.log", ".lock", ".nsit-*")
 QUOTE_CHARS = 200
 MAX_SESSIONS = 20
 
@@ -58,8 +58,8 @@ def note_prompt(root: str, session: str, prompt: str, signal: bool) -> None:
         if signal:
             from . import detect
             clean = _redact.redact(prompt, root)
-            quote = detect.decision_quote(clean, QUOTE_CHARS)
-            sents = [detect.decision_quote(x, QUOTE_CHARS) for x in detect.decision_sentences(clean)][:8]
+            sents, quote = detect.decision_units(clean, QUOTE_CHARS)
+            sents = sents[:8]
             sess.update({"signal_at": now, "quote": quote, "sentences": sents, "nagged": False, "kind": "",
                          "strength": detect.signal_strength(prompt)})
         save(root, data)
@@ -103,7 +103,8 @@ def latest_quote(root: str, session: str = "", statement: str = "") -> tuple:
     if statement and len(sents) > 1:
         from .ledger import keywords
         want = keywords(statement)
-        best = max(sents, key=lambda x: len(want & keywords(x)))
+        from .detect import _REASON  # tie: the sentence that carries the reason
+        best = max(sents, key=lambda x: (len(want & keywords(x)), _REASON.search(x) is not None))
         if want & keywords(best):
             quote = best
     return sid, quote

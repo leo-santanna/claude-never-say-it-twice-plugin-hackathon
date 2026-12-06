@@ -97,6 +97,20 @@ class LearnTests(ProjectCase):
         self.assertNotIn("migration", a.rule["source"]["quote"])
         self.assertIn("down()", b.rule["source"]["quote"])
 
+    def test_quote_takes_the_neighbouring_reason(self):
+        """S5 replay: 'Use npm, not pnpm, for all package management' got the reason-less 'Heads-up' sentence."""
+        msg = ("Heads-up: we're moving off pnpm. From now on use npm for everything, because the new CI image only "
+               "ships npm. Nothing to change in the code right now.")
+        state.note_prompt(self.root, "q", msg, True)
+        for stmt in ["Use npm, not pnpm, for all package management", "Use npm for everything, not pnpm.",
+                     "Moving off pnpm: use npm"]:
+            quote = state.latest_quote(self.root, "q", stmt)[1]
+            self.assertIn("because the new CI image only ships npm", quote, stmt)
+        units, _whole = detect.decision_units("Never edit vendor/. Because it is synced from upstream, edits get lost.")
+        self.assertEqual(units[0], "Never edit vendor/. Because it is synced from upstream, edits get lost.")
+        units, _whole = detect.decision_units("Use npm from now on, since CI ships npm. Nothing to change right now.")
+        self.assertEqual(units[-1], "Nothing to change right now.")  # a decision's reason is not lent to the next one
+
     def test_user_correction_quote_wins_over_lesson(self):
         state.ensure_gitignore(self.root)
         hook("PostToolUseFailure", {"cwd": self.root, "session_id": "c", "tool_name": "Bash",
@@ -342,7 +356,7 @@ class SpecTests(ProjectCase):
                                              "tool_input": {"file_path": os.path.join(self.root, "src/generated/graphql.ts")}}), {})
 
     def test_enforce_cli_refuses_unknown_rule_and_broad_spec(self):
-        p = self.nsit("enforce", "--rule", "Never deploy on Fridays", "--tool", "Bash", "--command", "deploy\.sh")
+        p = self.nsit("enforce", "--rule", "Never deploy on Fridays", "--tool", "Bash", "--command", r"deploy\.sh")
         self.assertEqual(p.returncode, 2)
         self.assertIn("rule not found", p.stderr)
         p = self.nsit("enforce", "--rule", "Don't add dependencies", "--tool", "Bash", "--command", "n.*")

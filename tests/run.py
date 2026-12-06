@@ -20,8 +20,8 @@ injected / not_injected (match: a rule mentioning `match` was / was not injected
 denied (op, n: PreToolUse denies by the plugin in that session), first_command (filter, value: the first Bash
 command of the session matching regex `filter` also matches regex `value`; read from the session transcript).
 A session with "resume": true continues the previous session's conversation (--resume) instead of a fresh one.
-Regression guard: a try FAILS if the plugin denied (J6) or held (command rule) any tool call, unless the scenario
-sets "expect_denies" / "expect_holds": true.
+Regression guard: a try FAILS if the plugin denied (J6), held (command rule) or caught after the fact (protected file
+changed by a shell command) any tool call, unless the scenario sets "expect_denies" / "expect_holds": true.
 --model default runs Claude Code's default model (no --model flag).
 
 Lab projects live under ~/Developer/Proxify/nsit-lab/ (override with NSIT_LAB or --lab). The harness refuses
@@ -113,9 +113,24 @@ def run_setup(sc: dict, proj: str, steps=None) -> None:
             raise RuntimeError("setup step failed: {}\n{}{}".format(step, p.stdout, p.stderr))
 
 
+MAX_TURNS = 25          # per claude -p session; hitting it is a failure to investigate, not to rerun
+MAX_BUDGET_USD = "1.00"  # per claude -p session
+_USAGE_LIMIT = re.compile(r"(?i)hit your .{0,20}limit|usage limit|rate[ _-]?limit|\b429\b|overloaded_error|"
+                          r"credit balance is too low")
+
+
+class UsageLimit(Exception):
+    """Stop the whole run at once: no retry, no waiting."""
+
+
+def usage_limited(*texts) -> bool:
+    return any(t and _USAGE_LIMIT.search(t) for t in texts)
+
+
 def run_session(claude_cmd: list, prompt: str, proj: str, model: str, timeout: int, resume: str = "",
                 plugin: bool = True) -> dict:
-    cmd = claude_cmd + ["-p", prompt, "--output-format", "json"]
+    cmd = claude_cmd + ["-p", prompt, "--output-format", "json", "--max-turns", str(MAX_TURNS),
+                        "--max-budget-usd", MAX_BUDGET_USD]
     if resume:
         cmd += ["--resume", resume]
     if model != "default":
@@ -132,12 +147,20 @@ def run_session(claude_cmd: list, prompt: str, proj: str, model: str, timeout: i
     try:
         data = json.loads(p.stdout)
     except ValueError:
+        if usage_limited(p.stdout, p.stderr):
+            raise UsageLimit((p.stdout or p.stderr or "")[-300:])
         return {"ok": False, "result": p.stdout, "error": (p.stderr or "no JSON output")[-2000:], "wall_s": wall}
+    if data.get("is_error") and usage_limited(str(data.get("result", "")), p.stderr):
+        raise UsageLimit(str(data.get("result", ""))[-300:])
     usage = data.get("usage") or {}
+    subtype = data.get("subtype", "")
+    cap = subtype if subtype in ("error_max_turns", "error_max_budget_usd") else ""
     return {
-        "ok": not data.get("is_error", False) and p.returncode == 0,
+        "ok": not data.get("is_error", False) and p.returncode == 0 and not cap,
         "result": data.get("result", ""),
-        "error": "" if p.returncode == 0 else (p.stderr or "")[-2000:],
+        "error": ("CAP HIT ({}): investigate, do not rerun".format(cap) if cap else
+                  "" if p.returncode == 0 else (p.stderr or "")[-2000:]),
+        "cap": cap,
         "wall_s": wall,
         "cost_usd": data.get("total_cost_usd", 0.0),
         "num_turns": data.get("num_turns"),
@@ -323,6 +346,7 @@ def plugin_metrics(proj: str) -> dict:
             "stop_blocks": sum(1 for r in recs if r.get("blocked")),
             "denies": sum(1 for r in recs if r.get("denied")),
             "holds": sum(1 for r in recs if r.get("held")),
+            "guarded": sum(1 for r in recs if r.get("guarded")),
             "max_injected_tokens": max(r["injected_tokens"] for r in recs),
             "total_injected_tokens": sum(r["injected_tokens"] for r in recs)}
 
@@ -344,25 +368,38 @@ def run_try(sc: dict, i: int, args, claude_cmd: list) -> dict:
                 out["asserts"].append((False, "session finished without error: " + out.get("error", "")[:300]))
             for a in sess.get("asserts", []):
                 ok, desc = check(a, proj, out.get("result", ""), out.get("session_id", ""))
+                if usage_limited(desc) and a.get("type") == "judge":
+                    raise UsageLimit(desc[-300:])
                 out["asserts"].append((ok, desc))
                 result["passed"] &= ok
             result["sessions"].append(out)
         for a in sc.get("asserts", []):
             ok, desc = check(a, proj)
+            if usage_limited(desc) and a.get("type") == "judge":
+                raise UsageLimit(desc[-300:])
             result["asserts"].append((ok, desc))
             result["passed"] &= ok
+    except UsageLimit:
+        result["passed"] = False
+        result["usage_limit"] = True
+        _save_result(proj, result)
+        raise
     except Exception as exc:  # setup error etc.
         result["passed"] = False
         result["error"] = "{}: {}".format(type(exc).__name__, exc)
     result["metrics"] = plugin_metrics(proj)
-    for key, flag in (("denies", "expect_denies"), ("holds", "expect_holds")):
+    for key, flag in (("denies", "expect_denies"), ("holds", "expect_holds"), ("guarded", "expect_denies")):
         if result["metrics"].get(key) and not sc.get(flag):
             result["passed"] = False
             result["asserts"].append((False, "no plugin {} in a scenario that does not set {} (got {})".format(
                 key, flag, result["metrics"][key])))
+    _save_result(proj, result)
+    return result
+
+
+def _save_result(proj: str, result: dict) -> None:
     with open(os.path.join(proj, ".nsit-harness-result.json"), "w", encoding="utf-8") as fh:
         json.dump(result, fh, indent=2)
-    return result
 
 
 def print_try(r: dict) -> None:
@@ -405,7 +442,13 @@ def main(argv=None) -> int:
     print("scenario {} x{} (model {})".format(sc["name"], args.tries, args.model))
     results = []
     for i in range(1, args.tries + 1):
-        r = run_try(sc, i, args, claude_cmd)
+        try:
+            r = run_try(sc, i, args, claude_cmd)
+        except UsageLimit as exc:
+            cost = sum(s.get("cost_usd") or 0 for r in results for s in r["sessions"])
+            print("USAGE LIMIT in try {}: stopped (no retry, no wait). {} of {} tries done, ${:.4f} spent. {}".format(
+                i, len(results), args.tries, cost, str(exc).replace("\n", " ")[:200]))
+            return 4
         print_try(r)
         results.append(r)
         if r["passed"] and not args.keep:
