@@ -227,7 +227,8 @@ def add_rule(root: str, fields: dict, also: bool = False) -> AddResult:
         src = dict(fields.get("source") or {})
         if not (src.get("who") or "").strip():
             src["who"] = "user"
-        sid, quote = _state.latest_quote(root, src.get("session") or os.environ.get("CLAUDE_CODE_SESSION_ID", ""))
+        sid, quote = _state.latest_quote(root, src.get("session") or os.environ.get("CLAUDE_CODE_SESSION_ID", ""),
+                                        fields.get("statement", ""))
         if not src.get("session"):
             src["session"] = sid
         if not (src.get("quote") or "").strip():

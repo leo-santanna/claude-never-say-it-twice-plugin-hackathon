@@ -60,6 +60,20 @@ def _head(cmd: str) -> str:
     return parts[0] if parts else ""
 
 
+def clip(text: str, n: int) -> str:
+    """Shorten at a word boundary without leaving an unclosed bracket or backtick."""
+    text = " ".join((text or "").split())
+    if len(text) <= n:
+        return text
+    cut = text[:n].rsplit(" ", 1)[0]
+    for o, c in (("(", ")"), ("[", "]")):
+        while cut.count(o) > cut.count(c) and o in cut:
+            cut = cut[:cut.rindex(o)].rstrip()
+    if cut.count("`") % 2:
+        cut = cut[:cut.rindex("`")].rstrip()
+    return cut + "..."
+
+
 def clean_command(cmd: str) -> str:
     """The command as a person would type it: drop output plumbing like `2>&1`, `| tail -50`, `; echo $?`."""
     c = " ".join((cmd or "").split())
@@ -115,9 +129,15 @@ def match_success(root: str, session: str, command: str) -> dict:
         data = _state.load(root)
         sess = data["sessions"].setdefault(session, {"seen": util.now_iso()})
         sess["failures"] = [f for f in sess.get("failures", []) if f["cmd"] != hit["cmd"]]
+        user_pending = sess.get("signal_at") and sess.get("kind", "") != "lesson" and \
+            sess.get("strength") == "strong" and data.get("last_write", "") < sess["signal_at"]
+        if user_pending:  # the user's own correction is the better source: keep its quote and pending state
+            data["current_session"] = session
+            _state.save(root, data)
+            return hit
         sess.update({"signal_at": util.now_iso(), "strength": "strong", "nagged": False, "kind": "lesson",
-                     "quote": "`{}` failed ({}); `{}` worked".format(clean_command(hit["cmd"])[:80], hit["err"][:80],
-                                                                     clean_command(_redact.redact(command, root))[:80])})
+                     "quote": "`{}` failed ({}); `{}` worked".format(clip(clean_command(hit["cmd"]), 80), clip(hit["err"], 80),
+                                                                     clip(clean_command(_redact.redact(command, root)), 80))})
         data["current_session"] = session
         _state.save(root, data)
     return hit

@@ -57,8 +57,10 @@ def note_prompt(root: str, session: str, prompt: str, signal: bool) -> None:
         sess["seen"] = now
         if signal:
             from . import detect
-            quote = detect.decision_quote(_redact.redact(prompt, root), QUOTE_CHARS)
-            sess.update({"signal_at": now, "quote": quote, "nagged": False, "kind": "",
+            clean = _redact.redact(prompt, root)
+            quote = detect.decision_quote(clean, QUOTE_CHARS)
+            sents = [detect.decision_quote(x, QUOTE_CHARS) for x in detect.decision_sentences(clean)][:8]
+            sess.update({"signal_at": now, "quote": quote, "sentences": sents, "nagged": False, "kind": "",
                          "strength": detect.signal_strength(prompt)})
         save(root, data)
 
@@ -90,12 +92,21 @@ def mark_nagged(root: str, session: str) -> None:
             save(root, data)
 
 
-def latest_quote(root: str, session: str = "") -> tuple:
+def latest_quote(root: str, session: str = "", statement: str = "") -> tuple:
     """(session_id, quote) of the given session's latest signal (default: the session that last sent a
-    flagged prompt), for filling source defaults."""
+    flagged prompt), for filling source defaults. With several decisions in one message, the quote is the
+    sentence that best matches the statement."""
     data = load(root)
     sid = session if session in data["sessions"] else (session or data.get("current_session", ""))
-    return sid, (data["sessions"].get(sid) or {}).get("quote", "")
+    sess = data["sessions"].get(sid) or {}
+    quote, sents = sess.get("quote", ""), sess.get("sentences") or []
+    if statement and len(sents) > 1:
+        from .ledger import keywords
+        want = keywords(statement)
+        best = max(sents, key=lambda x: len(want & keywords(x)))
+        if want & keywords(best):
+            quote = best
+    return sid, quote
 
 
 def take_unshown(root: str, session: str, ids: list) -> list:

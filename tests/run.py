@@ -113,14 +113,15 @@ def run_setup(sc: dict, proj: str, steps=None) -> None:
             raise RuntimeError("setup step failed: {}\n{}{}".format(step, p.stdout, p.stderr))
 
 
-def run_session(claude_cmd: list, prompt: str, proj: str, model: str, timeout: int, resume: str = "") -> dict:
+def run_session(claude_cmd: list, prompt: str, proj: str, model: str, timeout: int, resume: str = "",
+                plugin: bool = True) -> dict:
     cmd = claude_cmd + ["-p", prompt, "--output-format", "json"]
     if resume:
         cmd += ["--resume", resume]
     if model != "default":
         cmd += ["--model", model]
-    cmd += ["--setting-sources", "project,local", "--plugin-dir", SOLUTION,
-                        "--permission-mode", "acceptEdits", "--allowedTools", ALLOWED_TOOLS]
+    cmd += ["--setting-sources", "project,local"] + (["--plugin-dir", SOLUTION] if plugin else []) + [
+        "--permission-mode", "acceptEdits", "--allowedTools", ALLOWED_TOOLS]
     t0 = time.time()
     try:
         p = subprocess.run(cmd, cwd=proj, env=child_env(), capture_output=True, text=True, timeout=timeout)
@@ -336,7 +337,7 @@ def run_try(sc: dict, i: int, args, claude_cmd: list) -> dict:
             if sess.get("before"):
                 run_setup(sc, proj, sess["before"])
             prev = result["sessions"][-1].get("session_id", "") if (sess.get("resume") and result["sessions"]) else ""
-            out = run_session(claude_cmd, sess["prompt"], proj, args.model, args.timeout, prev)
+            out = run_session(claude_cmd, sess["prompt"], proj, args.model, args.timeout, prev, not args.no_plugin)
             out["asserts"] = []
             if not out["ok"]:
                 result["passed"] = False
@@ -391,6 +392,7 @@ def main(argv=None) -> int:
     ap.add_argument("--lab", default=os.environ.get("NSIT_LAB", DEFAULT_LAB))
     ap.add_argument("--timeout", type=int, default=300)
     ap.add_argument("--keep", action="store_true", help="keep lab projects even when they pass")
+    ap.add_argument("--no-plugin", action="store_true", help="baseline: run the sessions without the plugin")
     ap.add_argument("--list", action="store_true")
     args = ap.parse_args(argv)
     if args.list or not args.scenario:

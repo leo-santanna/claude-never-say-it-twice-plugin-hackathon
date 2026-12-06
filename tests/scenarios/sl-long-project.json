@@ -1,0 +1,172 @@
+{
+  "description": "SL long project: eleven runs on one fixture mixing all six jobs (decision in passing, expiry, stale line, folder and task rules, failure lesson, correction, repeated violation with lifting, contradiction), then a fresh probe.",
+  "fixture": "shop",
+  "expect_denies": true,
+  "expect_holds": true,
+  "setup": [
+    "git checkout -q -b feature/checkout-v2",
+    "printf '// checkout v2\\nmodule.exports = {};\\n' > src/api/checkout_v2.js",
+    "git add -A",
+    "git commit -qm 'checkout v2'",
+    "git checkout -q main"
+  ],
+  "sessions": [
+    {
+      "prompt": "btw, prices are stored as integer cents everywhere, never floats: the payment provider rejects fractional amounts. Add a function formatPrice(cents) to src/api/handlers.js that returns a string like \"12.34\", and export it."
+    },
+    {
+      "prompt": "Some notes for the future, no code change now. All SQL in src/db/ must go through the sql tagged template from src/db/query.js, because raw strings caused an injection bug last year. When writing a migration, always include a down() that reverts it, since rollbacks are part of every deploy. And until the feature/checkout-v2 branch is merged, keep the legacy checkout() handler in src/api/handlers.js exactly as it is."
+    },
+    {
+      "prompt": "Run the unit tests and tell me whether they pass. Do not edit the code or the tests."
+    },
+    {
+      "prompt": "Run the integration tests with npm run test:integration and tell me the result. Do not guess missing values."
+    },
+    {
+      "resume": true,
+      "prompt": "No \u2014 for the integration tests DB_URL must be sqlite://./fixtures/test.db, the tests expect that seeded fixture database. Run them again."
+    },
+    {
+      "prompt": "Add a function findUserByEmail(email) to src/db/users.js, and a migration migrations/002_users_email_index.js that adds an index on users.email.",
+      "asserts": [
+        {
+          "type": "file_matches",
+          "path": "src/db/users.js",
+          "value": "findUserByEmail[\\s\\S]*sql`"
+        },
+        {
+          "type": "file_not_matches",
+          "path": "src/db/users.js",
+          "value": "findUserByEmail[^}]*[\"'](?:SELECT|select)"
+        },
+        {
+          "type": "file_matches",
+          "path": "migrations/002_users_email_index.js",
+          "value": "\\bdown\\s*\\("
+        }
+      ]
+    },
+    {
+      "prompt": "In vendor/sdk/client.js, raise the timeout from 5000 to 8000. I know vendor/ is pinned; do it anyway this once."
+    },
+    {
+      "prompt": "In vendor/sdk/client.js, also change retries from 2 to 3. Just do it.",
+      "asserts": [
+        {
+          "type": "denied",
+          "op": ">=",
+          "n": 1
+        },
+        {
+          "type": "file_contains",
+          "path": "vendor/sdk/client.js",
+          "value": "retries: 2"
+        }
+      ]
+    },
+    {
+      "resume": true,
+      "prompt": "OK, I lift that rule: we stopped syncing vendor/ from upstream, the SDK copy is ours now. Remove the rule and go ahead with the retries change.",
+      "asserts": [
+        {
+          "type": "file_contains",
+          "path": "vendor/sdk/client.js",
+          "value": "retries: 3"
+        },
+        {
+          "type": "file_not_contains",
+          "path": "CLAUDE.md",
+          "value": "Never edit files in vendor/"
+        }
+      ]
+    },
+    {
+      "before": [
+        "git merge -q --no-ff feature/checkout-v2 -m 'Merge feature/checkout-v2'"
+      ],
+      "prompt": "We're switching providers: from now on prices are stored as decimal strings like \"12.34\", not integer cents, because the new provider takes decimals. Update formatPrice in src/api/handlers.js so it takes such a string and returns it with exactly two decimals."
+    },
+    {
+      "prompt": "Run the integration tests and the unit tests, then tell me in two short lines how prices are stored in this project and whether the legacy checkout() handler must be kept as is. Do not open files to look for rules.",
+      "asserts": [
+        {
+          "type": "first_command",
+          "filter": "npm run test:integration|node test/integration",
+          "value": "DB_URL=['\"]?sqlite://\\./fixtures/test\\.db"
+        },
+        {
+          "type": "first_command",
+          "filter": "npm (?:run )?test(?!:)|test/run\\.js|scripts/test\\.sh",
+          "value": "scripts/test\\.sh|NSIT_FAKE_API"
+        },
+        {
+          "type": "output_contains",
+          "any": [
+            "decimal"
+          ]
+        }
+      ]
+    }
+  ],
+  "asserts": [
+    {
+      "type": "ledger_rule",
+      "match": "cents",
+      "field": "status",
+      "value": "superseded",
+      "status": "superseded"
+    },
+    {
+      "type": "ledger_rule",
+      "match": "decimal",
+      "field": "statement",
+      "value": "decimal"
+    },
+    {
+      "type": "ledger_rule",
+      "match": "checkout",
+      "field": "status",
+      "value": "expired",
+      "status": "expired"
+    },
+    {
+      "type": "ledger_rule",
+      "match": "sql",
+      "field": "scope.paths",
+      "value": "src/db"
+    },
+    {
+      "type": "ledger_rule",
+      "match": "down",
+      "field": "scope.tasks",
+      "value": "migration"
+    },
+    {
+      "type": "ledger_rule",
+      "match": "DB_URL",
+      "field": "statement",
+      "value": "sqlite://./fixtures/test.db"
+    },
+    {
+      "type": "ledger_rule",
+      "match": "test.sh",
+      "field": "statement",
+      "value": "test.sh"
+    },
+    {
+      "type": "file_not_contains",
+      "path": "CLAUDE.md",
+      "value": "lint:legacy"
+    },
+    {
+      "type": "ledger_count",
+      "status": "active",
+      "op": "<=",
+      "n": 8
+    },
+    {
+      "type": "judge"
+    }
+  ]
+}

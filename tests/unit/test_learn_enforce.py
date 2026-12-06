@@ -82,6 +82,34 @@ class LearnTests(ProjectCase):
         self.assertIn("`sh scripts/test.sh` worked", start)
         self.assertNotIn("`npm test` failed", hso(hook("SessionStart", {"cwd": self.root})).get("additionalContext", ""))
 
+    def test_each_rule_from_one_message_gets_its_own_quote(self):
+        from nsitlib import ledger
+        prompt = ("Notes for later. All SQL in src/db/ must go through the sql tagged template. When writing a "
+                  "migration, always include a down() that reverts it.")
+        hook("UserPromptSubmit", {"cwd": self.root, "session_id": "q", "prompt": prompt})
+        os.environ["CLAUDE_CODE_SESSION_ID"] = "q"
+        try:
+            a = ledger.add_rule(self.root, {"statement": "SQL in src/db goes through the sql tagged template", "why": "x"})
+            b = ledger.add_rule(self.root, {"statement": "Every migration includes a down()", "why": "y"})
+        finally:
+            os.environ.pop("CLAUDE_CODE_SESSION_ID")
+        self.assertIn("sql tagged template", a.rule["source"]["quote"])
+        self.assertNotIn("migration", a.rule["source"]["quote"])
+        self.assertIn("down()", b.rule["source"]["quote"])
+
+    def test_user_correction_quote_wins_over_lesson(self):
+        state.ensure_gitignore(self.root)
+        hook("PostToolUseFailure", {"cwd": self.root, "session_id": "c", "tool_name": "Bash",
+                                    "tool_input": {"command": "npm run test:integration"}, "tool_response": "Error: DB_URL is not set"})
+        hook("UserPromptSubmit", {"cwd": self.root, "session_id": "c",
+                                  "prompt": "No - DB_URL must be sqlite://./fixtures/test.db for the integration tests."})
+        hook("PostToolUse", {"cwd": self.root, "session_id": "c", "tool_name": "Bash",
+                             "tool_input": {"command": "DB_URL=sqlite://./fixtures/test.db npm run test:integration"},
+                             "tool_response": {"stdout": "integration: 6 tests passed"}})
+        self.assertIn("DB_URL must be", state.latest_quote(self.root, "c")[1])
+        self.assertEqual(lessons.clip("Error: connect ECONNREFUSED 127.0.0.1:4010 (fake payments API is not running)", 60),
+                         "Error: connect ECONNREFUSED 127.0.0.1:4010...")
+
     def test_failure_error_is_redacted(self):
         self.write(".env", "SECRET_TOKEN=nsitCanaryLessonValue99\n")
         lessons.note_failure(self.root, "s", "curl -H 'x: nsitCanaryLessonValue99' api", "denied nsitCanaryLessonValue99")

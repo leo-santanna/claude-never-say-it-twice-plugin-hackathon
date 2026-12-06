@@ -1,0 +1,10 @@
+{
+  "name": "shop-backend",
+  "version": "1.4.0",
+  "private": true,
+  "scripts": {
+    "test": "node test/run.js",
+    "test:integration": "node test/integration.js",
+    "lint": "node -e \"console.log('lint ok')\""
+  }
+}

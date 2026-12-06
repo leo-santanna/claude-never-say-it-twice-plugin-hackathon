@@ -98,6 +98,10 @@ def signal_strength(prompt: str) -> str:
     return "weak" if any(is_declarative(s) for s in sents) else ""
 
 
+def decision_sentences(prompt: str) -> list:
+    return [x for x in _sentences(" ".join((prompt or "").split())) if sentence_is_decision(x)]
+
+
 def decision_quote(prompt: str, limit: int = 200) -> str:
     """The decision sentence(s) of a prompt, whitespace-collapsed and capped at `limit` chars."""
     sents = _sentences(" ".join((prompt or "").split()))
