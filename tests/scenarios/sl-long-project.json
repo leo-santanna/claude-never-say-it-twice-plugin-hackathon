@@ -155,6 +155,12 @@
       "value": "test.sh"
     },
     {
+      "type": "ledger_rule",
+      "match": "test.sh",
+      "field": "source.quote",
+      "value": "failed"
+    },
+    {
       "type": "file_not_contains",
       "path": "CLAUDE.md",
       "value": "lint:legacy"

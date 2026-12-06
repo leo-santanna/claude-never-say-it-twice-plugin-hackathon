@@ -130,15 +130,19 @@ def match_success(root: str, session: str, command: str) -> dict:
         data = _state.load(root)
         sess = data["sessions"].setdefault(session, {"seen": util.now_iso()})
         sess["failures"] = [f for f in sess.get("failures", []) if f["cmd"] != hit["cmd"]]
-        user_pending = sess.get("signal_at") and sess.get("kind", "") != "lesson" and \
+        lesson = "`{}` failed ({}); `{}` worked".format(clip(clean_command(hit["cmd"]), 80), clip(hit["err"], 80),
+                                                        clip(clean_command(_redact.redact(command, root)), 80))
+        sess["lesson_quote"] = lesson
+        # a pending user correction ("No, the tests need DB_URL set") is the better source: keep its quote and state.
+        # Any other pending instruction ("Do not edit the tests") is not the source of the lesson.
+        user_pending = sess.get("signal_at") and sess.get("kind", "") == "correction" and \
             sess.get("strength") == "strong" and data.get("last_write", "") < sess["signal_at"]
-        if user_pending:  # the user's own correction is the better source: keep its quote and pending state
+        if user_pending:
             data["current_session"] = session
             _state.save(root, data)
             return hit
         sess.update({"signal_at": util.now_iso(), "strength": "strong", "nagged": False, "kind": "lesson",
-                     "quote": "`{}` failed ({}); `{}` worked".format(clip(clean_command(hit["cmd"]), 80), clip(hit["err"], 80),
-                                                                     clip(clean_command(_redact.redact(command, root)), 80))})
+                     "quote": lesson})
         data["current_session"] = session
         _state.save(root, data)
     return hit

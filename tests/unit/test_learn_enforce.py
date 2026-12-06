@@ -111,6 +111,26 @@ class LearnTests(ProjectCase):
         units, _whole = detect.decision_units("Use npm from now on, since CI ships npm. Nothing to change right now.")
         self.assertEqual(units[-1], "Nothing to change right now.")  # a decision's reason is not lent to the next one
 
+    def test_lesson_quote_is_not_the_users_task_instruction(self):
+        """SL replay: 'Run unit tests with sh scripts/test.sh' was recorded with the quote 'Do not edit the code or the
+        tests.' (the user's task instruction), not the failure and the fix."""
+        from nsitlib import ledger
+        state.ensure_gitignore(self.root)
+        hook("UserPromptSubmit", {"cwd": self.root, "session_id": "u", "prompt_id": "p",
+                                  "prompt": "Run the unit tests and tell me whether they pass. Do not edit the code or the tests."})
+        hook("PostToolUseFailure", {"cwd": self.root, "session_id": "u", "tool_name": "Bash",
+                                    "tool_input": {"command": "npm test"},
+                                    "tool_response": "Error: connect ECONNREFUSED 127.0.0.1:4010"})
+        hook("PostToolUse", {"cwd": self.root, "session_id": "u", "tool_name": "Bash",
+                             "tool_input": {"command": "sh scripts/test.sh"}})
+        res = ledger.add_rule(self.root, {"statement": "Run unit tests with `sh scripts/test.sh`, not `npm test`",
+                                          "why": "npm test needs the fake API", "source": {
+                                              "who": "learned from a failed command", "session": "u"}})
+        quote = res.rule["source"]["quote"]
+        self.assertIn("ECONNREFUSED", quote)
+        self.assertIn("sh scripts/test.sh", quote)
+        self.assertNotIn("Do not edit", quote)
+
     def test_user_correction_quote_wins_over_lesson(self):
         state.ensure_gitignore(self.root)
         hook("PostToolUseFailure", {"cwd": self.root, "session_id": "c", "tool_name": "Bash",

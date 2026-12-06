@@ -60,7 +60,8 @@ def note_prompt(root: str, session: str, prompt: str, signal: bool) -> None:
             clean = _redact.redact(prompt, root)
             sents, quote = detect.decision_units(clean, QUOTE_CHARS)
             sents = sents[:8]
-            sess.update({"signal_at": now, "quote": quote, "sentences": sents, "nagged": False, "kind": "",
+            kind = "correction" if any(detect.is_correction(x) for x in detect._sentences(" ".join(clean.split()))) else ""
+            sess.update({"signal_at": now, "quote": quote, "sentences": sents, "nagged": False, "kind": kind,
                          "strength": detect.signal_strength(prompt)})
         save(root, data)
 
@@ -92,7 +93,7 @@ def mark_nagged(root: str, session: str) -> None:
             save(root, data)
 
 
-def latest_quote(root: str, session: str = "", statement: str = "") -> tuple:
+def latest_quote(root: str, session: str = "", statement: str = "", who: str = "") -> tuple:
     """(session_id, quote) of the given session's latest signal (default: the session that last sent a
     flagged prompt), for filling source defaults. With several decisions in one message, the quote is the
     sentence that best matches the statement."""
@@ -100,6 +101,8 @@ def latest_quote(root: str, session: str = "", statement: str = "") -> tuple:
     sid = session if session in data["sessions"] else (session or data.get("current_session", ""))
     sess = data["sessions"].get(sid) or {}
     quote, sents = sess.get("quote", ""), sess.get("sentences") or []
+    if who.lower().startswith("learned") and sess.get("lesson_quote"):
+        return sid, sess["lesson_quote"]  # a lesson's source is the failure and the fix, not the user's message
     if statement and len(sents) > 1:
         from .ledger import keywords
         want = keywords(statement)
