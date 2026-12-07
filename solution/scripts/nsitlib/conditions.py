@@ -288,6 +288,28 @@ def _just_recipes(root: str):
 _TASK_CMD = re.compile(r"(?:^|[\s;&|(])(task|just)\s+([A-Za-z0-9_:.-]+)")
 
 
+_GLOB_CHARS = "*?[]{}"
+
+
+def _in_glob(chunk: str, start: int, end: int) -> bool:
+    """The path token touches a glob wildcard on either side, so it is a pattern, not a path."""
+    return (end < len(chunk) and chunk[end] in _GLOB_CHARS) or (start > 0 and chunk[start - 1] in _GLOB_CHARS)
+
+
+def _without_managed_block(text: str) -> str:
+    """Blank out the plugin's own CLAUDE.md block (keeping line numbers): its lines are written by the plugin,
+    never by the person, so they are never raised as stale."""
+    from .render import BEGIN, END
+    out, inside = [], False
+    for line in text.splitlines():
+        if line.strip() == BEGIN:
+            inside = True
+        out.append("" if inside else line)
+        if line.strip() == END:
+            inside = False
+    return "\n".join(out)
+
+
 def scan_text(root: str, text: str, label: str, ctx: dict) -> list:
     findings = []
     for n, line in enumerate(text.splitlines(), 1):
@@ -323,8 +345,10 @@ def scan_text(root: str, text: str, label: str, ctx: dict) -> list:
                                          "Taskfile" if kind == "task" else "justfile",
                                          "task" if kind == "task" else "recipe", name),
                                      "fix": "{} {}".format(kind, fix) if fix else "", "line": line.strip()})
-            for token in _PATH.findall(chunk):
-                tok = token.rstrip(".,:;)")
+            for m in _PATH.finditer(chunk):
+                tok = m.group(1).rstrip(".,:;)")
+                if _in_glob(chunk, m.start(1), m.end(1)):
+                    continue  # part of a glob pattern (`.claude/rules/nsit-*.md`, `src/**/x.ts`): not a file name
                 if ("*" in tok or "://" in tok or tok.startswith(("/", "~", "@", "$")) or "{" in tok or "<" in tok
                         or not _is_anchor(tok, root, in_code)):
                     continue
@@ -345,9 +369,12 @@ def scan_staleness(root: str, data: dict | None = None) -> list:
            "task": _task_targets(root), "just": _just_recipes(root)}
     findings = []
     sources = [("CLAUDE.md", os.path.join(root, "CLAUDE.md")), ("CLAUDE.local.md", os.path.join(root, "CLAUDE.local.md"))]
-    sources += [(os.path.relpath(p, root), p) for p in sorted(glob.glob(os.path.join(root, ".claude", "rules", "*.md")))]
+    sources += [(os.path.relpath(p, root), p) for p in sorted(glob.glob(os.path.join(root, ".claude", "rules", "*.md")))
+                if not os.path.basename(p).startswith("nsit-")]  # plugin-written folder rules
     for label, path in sources:
         text = util.read_text(path)
+        if text and label in ("CLAUDE.md", "CLAUDE.local.md"):
+            text = _without_managed_block(text)
         if text:
             findings += scan_text(root, text, label, ctx)
     for r in (data or {}).get("rules", []):

@@ -83,6 +83,32 @@ class StaleNaggingTests(ProjectCase):
         self.assertNotIn("lint:legacy", start("s8"))
 
 
+class ManagedBlockStaleTests(ProjectCase):
+    """CP5b round 2, item 1: the plugin's own block and folder-rule files are never raised as stale; globs are
+    patterns, not paths."""
+
+    def test_own_block_pointer_is_never_stale(self):
+        os.makedirs(os.path.join(self.root, ".claude", "rules"))
+        block = render.claude_block([sample_rule(statement="Read legacy/gone.js before editing.")], hook_rules=1)
+        self.write("CLAUDE.md", "# P\n\n" + block)
+        self.write(".claude/rules/nsit-src.md", "---\npaths:\n  - src/**\n---\n- See src/missing.js\n")
+        self.assertEqual(conditions.scan_staleness(self.root), [])
+        out = hook("SessionStart", {"cwd": self.root, "session_id": "s", "source": "startup"})
+        self.assertNotIn("stale", ctx(out).lower())
+
+    def test_lines_outside_the_block_are_still_checked(self):
+        self.write("CLAUDE.md", "# P\n\n- Run `scripts/gone.sh` first.\n\n" + render.claude_block([]))
+        (f,) = conditions.scan_staleness(self.root)
+        self.assertEqual((f["token"], f["where"]), ("scripts/gone.sh", "CLAUDE.md:3"))
+
+    def test_globs_are_patterns(self):
+        for d in (".claude/rules", "src", "tests", "cfg"):
+            os.makedirs(os.path.join(self.root, d))
+        ctx_ = {"scripts": None, "make": None, "task": None, "just": None, "files": []}
+        text = "- Rules live in `.claude/rules/nsit-*.md` and `src/**/x.ts`; tests in tests/*.spec.js and cfg/{a,b}.json."
+        self.assertEqual(conditions.scan_text(self.root, text, "CLAUDE.md", ctx_), [])
+
+
 class RouteLessonTests(ProjectCase):
     def post(self, cmd, out="", sid="s", failed=False):
         if failed:
