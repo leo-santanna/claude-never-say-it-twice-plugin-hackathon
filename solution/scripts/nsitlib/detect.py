@@ -184,9 +184,19 @@ _RELAY = [
 # The user decided together with a named person: "Marta and I settled on ...", "me and Ken agreed".
 _JOINT_VERB = (r"(?:\s+(?:have\s+|had\s+|just\s+|also\s+|finally\s+)?(?:settled|decided|agreed|chose|picked|went\s+with|"
                r"switched|changed|landed|aligned|moved|standardi[sz]ed|reversed))\b")
+# ... or with "we" after talking it over with them, in the same sentence: "talked to Hugo again and we're reversing",
+# "met with Ana, we agreed", "after the call with Priya we decided". Naming someone is not enough ("Hugo's PR is
+# open, we decided to wait"): they must be the one the user talked or met with.
+_WITH = (r"(?i:\b(?:talked|talking|spoke|speaking|met|meeting|chatted|chatting|synced|syncing|caught\s+up|checked\s+in|"
+         r"call|chat|sync|discussion|conversation|1:1|1-on-1)\s+(?:again\s+|back\s+|briefly\s+)?(?:to|with)\s+)")
+_WE_DECIDED = (r"(?i:\bwe(?:'re|\s+are|'ve|\s+have|'ll|\s+will)?\s+(?:just\s+|now\s+|both\s+|all\s+|finally\s+|also\s+)?"
+               r"(?:decided|agreed|settled|chose|picked|went\s+with|going\s+with|switch(?:ed|ing)?|chang(?:ed|ing)|"
+               r"revers(?:ed|ing)|landed|aligned|mov(?:ed|ing)|standardi[sz](?:ed|ing)|dropp(?:ed|ing)|keep(?:ing)?|"
+               r"stick(?:ing)?|stay(?:ing)?)\b)")
 _JOINT = [
     re.compile(_NAME + r"\s+and\s+(?:I|me)\b" + _JOINT_VERB),
     re.compile(r"\b(?:I|[Mm]e)\s+and\s+" + _NAME + _JOINT_VERB),
+    re.compile(_WITH + _NAME + r"\b[^.;!?]{0,80}?" + _WE_DECIDED),
 ]
 
 

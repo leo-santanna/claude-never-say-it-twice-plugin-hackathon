@@ -363,6 +363,23 @@ class SourceFieldTests(ProjectCase):
         r = self.add(statement="Use local time in the UI only.", supersedes=[first["id"]], source={"who": "user"}).rule
         self.assertEqual(r["source"]["who"], "Marta and user")
 
+    def test_we_decided_with_a_named_person_is_joint(self):
+        # CP5b round 2, item 3 leftover: a decision taken with "we" after talking it over with a named person
+        joint = {"Talked to Hugo again and we're reversing: dates go back to ISO 8601.": "Hugo and user",
+                 "Met with Ana, we agreed to drop Node 16 support.": "Ana and user",
+                 "After the call with Priya we decided to pin numpy below 2.": "Priya and user",
+                 "Spoke with Ken Adams yesterday and we have settled on tabs.": "Ken Adams and user",
+                 "Synced with Marta; we're switching the queue to SQS.": "user"}  # ';' ends the sentence
+        alone = ["Hugo's PR is open, we decided to wait for it.", "I told Hugo we decided to wait.",
+                 "Talked to Hugo about his PR. We decided to wait.", "We decided to use pnpm."]
+        for text, who in joint.items():
+            self.assertEqual(detect.resolve_who("user", text), who, text)
+        for text in alone:
+            self.assertEqual(detect.resolve_who("user", text), "user", text)
+        self.prompt("Talked to Hugo again and we're reversing: from now on dates are ISO 8601.", sid="j1")
+        r = self.add(statement="Format dates as ISO 8601.", source={"who": "user"}).rule
+        self.assertEqual(r["source"]["who"], "Hugo and user")
+
     def test_who_kept_without_session_context(self):
         r = ledger.add_rule(self.root, sample_rule()).rule  # e.g. a person running the CLI
         self.assertEqual(r["source"]["who"], "Dana (tech lead)")
