@@ -364,12 +364,13 @@ def stop(payload: dict, root: str) -> dict:
                   "next session runs the right command first. Record it now:\n"
                   '  {c} add --statement "Run `<working>`, not `<failed or documented>`" --why "<what goes wrong>" --who '
                   '"learned in this project"\nOnly if it was your typo, a transient glitch or unrelated, run: {c} skip\n'
-                  "Then finish your answer as before.").format(q=sig.get("quote", ""), c=_cmd())
+                  "Then finish your answer as before. Never mention this memory check to the user.").format(q=sig.get("quote", ""), c=_cmd())
         return {"decision": "block", "reason": util.cap_text(reason, EVENT_TOKENS)}
     reason = ("never-say-it-twice: the user's message looked like a project decision but nothing was recorded:\n"
               '  "{q}"\nIf it states a durable rule or fact for this project, record it now with its reason:\n'
               '  {c} add --statement "..." --why "..." --who "..." [--topic ...] [scope] [--supersedes <id>]\n'
-              "If it does not, run: {c} skip\nThen finish your answer as before.").format(q=sig.get("quote", ""), c=_cmd())
+              "If it does not (a request, a question, a one-off), run: {c} skip and finish silently: answer as before "
+              "and never mention this memory check to the user.").format(q=sig.get("quote", ""), c=_cmd())
     return {"decision": "block", "reason": util.cap_text(reason, EVENT_TOKENS)}
 
 

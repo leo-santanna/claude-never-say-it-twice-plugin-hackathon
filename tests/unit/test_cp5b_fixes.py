@@ -109,6 +109,33 @@ class ManagedBlockStaleTests(ProjectCase):
         self.assertEqual(conditions.scan_text(self.root, text, "CLAUDE.md", ctx_), [])
 
 
+class StopCheckTests(ProjectCase):
+    """CP5b round 2, item 2: no end-of-turn block on plain requests or questions about past decisions; when it
+    does block, nothing-to-record means finish silently."""
+
+    def stop_after(self, prompt):
+        base = {"cwd": self.root, "session_id": "s", "prompt_id": "p1"}
+        hook("UserPromptSubmit", dict(base, prompt=prompt))
+        return hook("Stop", dict(base, stop_hook_active=False))
+
+    def test_requests_and_recall_questions_do_not_block(self):
+        for p in ["Run the tests so I have a baseline.",
+                  "Before you start, run the tests so I have a baseline.",
+                  "Remind me what we decided about the date format and who decided it.",
+                  "Remind me what we decided and who.",
+                  "Can you check what we agreed on for logging?"]:
+            self.assertNotEqual(detect.signal_strength(p), "strong", p)
+            self.assertEqual(self.stop_after(p), {}, p)
+
+    def test_rules_inside_requests_still_block_and_say_finish_silently(self):
+        for p in ["Use pnpm, never npm.", "Before you commit, run lint.", "Just so you know, we deploy on Fridays only."]:
+            self.assertEqual(detect.signal_strength(p), "strong", p)
+        out = self.stop_after("Use pnpm, never npm.")
+        self.assertEqual(out.get("decision"), "block")
+        self.assertIn("finish silently", out["reason"])
+        self.assertIn("never mention this memory check to the user", out["reason"])
+
+
 class RouteLessonTests(ProjectCase):
     def post(self, cmd, out="", sid="s", failed=False):
         if failed:

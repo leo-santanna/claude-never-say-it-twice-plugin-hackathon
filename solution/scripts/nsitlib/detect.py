@@ -39,7 +39,8 @@ count replace undo redo revert speed clean build deploy test debug investigate l
 change set put insert append merge rebase push pull commit review read scan sort filter extract wrap call start stop
 restart kill try copy paste describe document compare measure profile optimize optimise migrate port rewrite
 simplify ensure verify validate parse load save export import fetch send get answer reply respond say
-provide propose suggest choose pick decide confirm estimate plan outline continue proceed retry""".split()
+provide propose suggest choose pick decide confirm estimate plan outline continue proceed retry
+remind recap""".split()
 _REQUEST = re.compile(r"(?i)^\s*(?:(?:please|pls|now|then|also|ok|okay|and|so),?\s+)*(?:"
                       + "|".join(_REQUEST_VERBS)
                       + r"|can|could|would|will|should\s+(?:we|i|you)|let'?s(?!\s+(?:standardi[sz]e|stick|always|never|keep))"
@@ -89,11 +90,31 @@ def is_correction(sentence: str) -> bool:
     return bool(m) and is_declarative(sentence[m.end():])
 
 
+# Words that make even a request a standing rule ("use pnpm, never npm"; "whenever you commit, run lint").
+_DURABLE = re.compile(r"""(?ix)
+    \b(?:always|never|from\s+now\s+on|going\s+forward|from\s+here\s+on|from\s+today|no\s+longer|anymore|
+    must(?:\s+not)?|instead\s+of|rather\s+than|avoid|stop\s+(?:using|doing|adding)|stick\s+to|
+    whenever|every\s+time|each\s+time|
+    do\s*n[o']?t\s+(?:ever\s+)?(?:use|add|call|run|touch|commit|push|write|put|edit|import|change))\b""")
+# Openers that say nothing about the rest: a one-off "Before you start, ..." (the rest may still be a plain
+# request) or "Just so you know, ..." (the rest is a statement, not a request).
+_LEAD_CLAUSE = re.compile(r"""(?ix)^\s*(?:
+    (?:before\s+(?:you|we|i)\s+(?:start|begin|go\s+on|continue|do\s+anything|change\s+anything)|first(?:\s+of\s+all)?|
+       to\s+start(?:\s+with)?|once\s+(?:you'?re|that'?s|it'?s)\s+(?:done|finished))\b[^,]{0,30}, |
+    (?:btw|fyi|heads-?up|by\s+the\s+way|just\s+so\s+you\s+know|note\s+that|keep\s+in\s+mind)\b[,:]?)\s*""")
+
+
+def _is_request(sentence: str) -> bool:
+    return bool(_REQUEST.search(_LEAD_CLAUSE.sub("", sentence, count=1)))
+
+
 def signal_strength(prompt: str) -> str:
     """'strong' = an explicit decision phrase or a correction (Stop may enforce it), 'weak' = declarative
-    statement only (reminder, never a block), '' = none."""
+    statement only (reminder, never a block), '' = none. A question, or a plain request to do something now
+    ("run the tests so I have a baseline", "remind me what we decided"), is never strong unless it carries a
+    standing-rule word."""
     sents = [s for s in _sentences(prompt) if not s.endswith("?")]
-    if any(_phrase(s) or is_correction(s) for s in sents):
+    if any(is_correction(s) or (_phrase(s) and (not _is_request(s) or _DURABLE.search(s))) for s in sents):
         return "strong"
     return "weak" if any(is_declarative(s) for s in sents) else ""
 
