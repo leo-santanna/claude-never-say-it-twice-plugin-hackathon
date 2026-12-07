@@ -182,6 +182,9 @@ class SourceFieldTests(ProjectCase):
 
     def test_detectors(self):
         self.assertEqual(detect.relayed_names("Per Ken, no more mocks."), ["Ken"])
+        self.assertEqual(detect.relayed_names("Also, Priya from QA asked that every new function gets a JSDoc."),
+                         ["Priya"])
+        self.assertEqual(detect.relayed_names("Jo on the platform team decided we pin Node 20."), ["Jo"])
         self.assertEqual(detect.relayed_names("On Monday's call we dropped Redis."), [])
         self.assertEqual(detect.relayed_names("Marta (our lead) said to use tabs"), ["Marta"])
         self.assertEqual(detect.decided_date("On Monday's call we decided X", "2026-12-09")[0], "2026-12-07")

@@ -151,10 +151,11 @@ Yes No Ok Okay Please Note Heads Today Yesterday Tomorrow Monday Tuesday Wednesd
 January February March April May June July August September October November December CI QA PM""".split())
 _NAME = r"([A-Z][a-z]+(?:\s[A-Z][a-z]+)?)"
 _RELAY = [
-    re.compile(_NAME + r"(?:\s*\([^)]{1,40}\))?(?:,\s*[^,]{1,40},)?\s+(?:just\s+|also\s+|has\s+|had\s+)?"
+    re.compile(_NAME + r"(?:\s*\([^)]{1,40}\))?(?:,\s*[^,]{1,40},)?(?:\s+(?:from|of|on|in|at)\s+(?:the\s+|our\s+)?"
+               r"[\w&/-]+(?:\s+(?:team|squad|group))?)?\s+(?:just\s+|also\s+|has\s+|had\s+)?"
                r"(?:said|says|decided|decides|wants|wanted|asked|asks|told\s+(?:us|me|the\s+team)|mentioned|insisted|"
                r"agreed|confirmed|prefers|preferred|suggested|wrote|requested|ruled|announced|approved)\b"),
-    re.compile(r"(?i:\b(?:per|according\s+to|from|via))\s+" + _NAME + r"\b"),
+    re.compile(r"(?i:\b(?:per|according\s+to))\s+" + _NAME + r"\b"),
     re.compile(_NAME + r"'s\s+(?:call|decision|request|rule|idea|ask|orders?|preference|choice)\b"),
 ]
 
