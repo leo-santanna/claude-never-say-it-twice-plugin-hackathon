@@ -146,3 +146,101 @@ def match_success(root: str, session: str, command: str) -> dict:
         data["current_session"] = session
         _state.save(root, data)
     return hit
+
+
+# ---------------------------------------------------------------- missing tool / replaced route (no failure needed)
+
+_PROBE = re.compile(r"(?:^|[;&|(]\s*|\bthen\s+|\bdo\s+)(?:command\s+-v|which|type(?:\s+-[ptP])?|hash|whereis)\s+"
+                    r"([A-Za-z0-9_.+-]+)")
+_LOCAL_BIN = re.compile(r"(?:^|[;&|(]\s*)(?:ls|test\s+-[ex]|\[\s+-[ex])\s+(?:-\w+\s+)?(?:\./)?(?:node_modules/\.bin|"
+                        r"\.?venv/bin|vendor/bin)/([\w.+-]+)")
+_VERSION = re.compile(r"(?:^|[;&|(]\s*)([A-Za-z][A-Za-z0-9_.+-]*)\s+(?:--version|-V|version)\b")
+_MISSING_OUT = [re.compile(x) for x in (
+    r"(?im)command not found:\s*([\w.+-]+)",
+    r"(?im)^(?:\S+:\s*)?(?:line \d+:\s*)?([\w.+-]+):\s*(?:command\s+)?not found",
+    r"(?im)\bno ([\w.+-]+) in \(",
+    r"(?im)\b([\w.+-]+)\s+(?:is\s+)?(?:not\s+(?:installed|available|found|on\s+(?:the\s+)?PATH)|missing|unavailable)\b")]
+_NOT_TOOLS = {"it", "this", "that", "file", "command", "module", "package", "script", "the", "is", "which", "type",
+              "bash", "zsh", "sh", "line", "error", "echo", "hash"}
+_NO_ROUTE = re.compile(r"^\s*(?:git|mkdir|cp|mv|rm|touch|chmod|ln|cd|export|source|\.)\b")
+
+
+def probed_tools(command: str) -> list:
+    out = []
+    for m in list(_PROBE.finditer(command or "")) + list(_LOCAL_BIN.finditer(command or "")) + \
+            list(_VERSION.finditer(command or "")):
+        t = m.group(1)
+        if t not in out and t.lower() not in _NOT_TOOLS:
+            out.append(t)
+    return out
+
+
+def missing_tools(command: str, output: str, failed: bool) -> list:
+    """Tools this command showed to be absent: 'command not found', 'X is not installed', or a presence probe
+    (`command -v X`, `which X`, `X --version`) that failed or printed nothing for X."""
+    command, output = command or "", output or ""
+    found = []
+    for m in (m for p in _MISSING_OUT for m in p.finditer(output[-4000:])):
+        t = m.group(1)
+        if t and t.lower() not in _NOT_TOOLS and re.search(r"(?<![\w.-])" + re.escape(t) + r"(?![\w-])", command):
+            found.append(t)
+    probes = probed_tools(command)
+    status = re.search(r"(?m)^\s*([0-9]{1,3})\s*$", output.strip().splitlines()[-1]) if output.strip() else None
+    hidden_fail = bool(status and status.group(1) != "0" and re.search(r"echo\s+\$\?", command))
+    if probes and (failed or hidden_fail):
+        for t in probes:
+            if not re.search(r"(?m)^\S*/" + re.escape(t) + r"\s*$|^" + re.escape(t) + r" is /", output) and \
+                    not re.search(r"(?i)\b" + re.escape(t) + r"\b[^\n]{0,20}\bv?\d+\.\d+", output):
+                found.append(t)
+    return list(dict.fromkeys(found))
+
+
+def note_missing(root: str, session: str, command: str, output: str, failed: bool) -> list:
+    """Remember tools found missing in this session (with the evidence). Returns the newly noted ones."""
+    tools = missing_tools(command, output, failed)
+    if not tools:
+        return []
+    with util.locked(root):
+        data = _state.load(root)
+        sess = data["sessions"].setdefault(session, {"seen": util.now_iso()})
+        miss = sess.get("missing", [])
+        known = {m["tool"] for m in miss}
+        new = [t for t in tools if t not in known]
+        for t in new:
+            miss.append({"tool": t, "probe": clip(clean_command(_redact.redact(command, root)), 80),
+                         "evidence": short_error(output, root) or "no output", "open": True})
+        sess["missing"] = miss[-MAX_FAILURES:]
+        if new:
+            _state.save(root, data)
+    return new
+
+
+def match_route(root: str, session: str, command: str) -> dict:
+    """After a tool was found missing, the next working command that does not use it is likely the route that
+    replaced it: arm the lesson (Stop backstop) with the evidence as its quote. Returns the missing-tool record."""
+    if not command or _trivial(command) or _NO_ROUTE.search(command) or probed_tools(command):
+        return {}
+    data = _state.load(root)
+    sess = data["sessions"].get(session) or {}
+    pend = [m for m in sess.get("missing") or [] if m.get("open")
+            and not re.search(r"(?<![\w.-])" + re.escape(m["tool"]) + r"(?![\w-])", command)]
+    if not pend:
+        return {}
+    hit = pend[-1]
+    with util.locked(root):
+        data = _state.load(root)
+        sess = data["sessions"].setdefault(session, {"seen": util.now_iso()})
+        for m in sess.get("missing", []):
+            if m["tool"] == hit["tool"]:
+                m["open"] = False
+        good = clip(clean_command(_redact.redact(command, root)), 80)
+        lesson = "`{}` is not available here (`{}`: {}); `{}` worked instead".format(
+            hit["tool"], hit["probe"], clip(hit["evidence"], 60), good)
+        sess["lesson_quote"] = lesson
+        armed = sess.get("kind") == "lesson" and sess.get("signal_at") and data.get("last_write", "") < sess["signal_at"]
+        if not armed:
+            sess.update({"signal_at": util.now_iso(), "strength": "strong", "nagged": False, "kind": "lesson",
+                         "quote": lesson})
+        data["current_session"] = session
+        _state.save(root, data)
+    return dict(hit, good=good, lesson=lesson)

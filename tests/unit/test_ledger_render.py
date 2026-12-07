@@ -27,10 +27,11 @@ class LedgerTests(ProjectCase):
         self.assertEqual(data["next_id"], 3)
 
     def test_required_fields(self):
-        for bad in (sample_rule(statement=""), sample_rule(why="")):
-            with self.assertRaises(ledger.LedgerError):
-                ledger.add_rule(self.root, bad)
+        with self.assertRaises(ledger.LedgerError):
+            ledger.add_rule(self.root, sample_rule(statement=""))
         self.assertFalse(os.path.exists(ledger.ledger_path(self.root)))
+        r = add(self.root, sample_rule(why=""))  # no reason given: recorded as such, never invented
+        self.assertEqual(r["why"], ledger.NOT_STATED)
 
     def test_paths_from_string_and_expiry_validation(self):
         r = add(self.root, sample_rule(scope={"paths": "src/api/**, src/db/**"}))

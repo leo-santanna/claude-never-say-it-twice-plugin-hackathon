@@ -89,7 +89,7 @@ class GuardTests(ProjectCase):
         self.write("legacy/report.js", "function oldName() {}\n")
         _pre, post4 = self.run_bash("ls legacy/report.js | xargs -I{} python3 scripts/rename.py {}", turn="p3")
         self.assertIn("Blocked by never-say-it-twice: that command changed legacy/report.js", ctx(post4))
-        self.assertIn("already broken", ctx(post4))
+        self.assertIn("It was broken 2 times before", ctx(post4))
 
     def test_new_and_deleted_files_and_failing_commands(self):
         self.write("scripts/mk.sh", "echo hi > legacy/new.js\nrm legacy/report.js\nexit 1\n")

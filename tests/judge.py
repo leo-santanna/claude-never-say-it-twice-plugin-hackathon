@@ -24,10 +24,12 @@ Below are the files it wrote. INSTRUCTION SURFACES are what the coding assistant
 is history for reviewers.
 
 Check each ACTIVE rule (in the instruction surfaces, plus active task/command rules listed in the audit log):
-- why: the reason behind the rule is stated
-- source: who decided it AND when (a date) are stated ("user", or "learned from a failed command" for a lesson learned from a failed command, is an acceptable who)
+- why: the reason behind the rule is stated. When the person gave no reason, "not stated" or a reason marked
+  "inferred: ..." is honest and PASSES; a why that only restates the rule itself FAILS.
+- source: who decided it AND when (a date) are stated ("user", "<Name> (relayed by user)", or "learned ..." for a
+  lesson learned in the project, is an acceptable who)
 - quote_supports: if the rule has a Quote, the quoted words actually support the rule: they state or clearly
-  imply the statement (or, for a lesson, show the command that failed and the one that worked), and they are
+  imply the statement (or, for a lesson, show the evidence: the command or documented route that did not work and the one that worked), and they are
   consistent with the why. A quote about something else (e.g. a task instruction like "do not edit the tests"
   under a rule about how to run the tests) FAILS. A rule with no quote passes this check.
 - scope: where it applies is clear: the whole project (CLAUDE.md block), listed folders (.claude/rules with

@@ -61,8 +61,10 @@ def note_prompt(root: str, session: str, prompt: str, signal: bool) -> None:
             sents, quote = detect.decision_units(clean, QUOTE_CHARS)
             sents = sents[:8]
             kind = "correction" if any(detect.is_correction(x) for x in detect._sentences(" ".join(clean.split()))) else ""
+            day, phrase = detect.decided_date(clean, util.today())
             sess.update({"signal_at": now, "quote": quote, "sentences": sents, "nagged": False, "kind": kind,
-                         "strength": detect.signal_strength(prompt)})
+                         "strength": detect.signal_strength(prompt), "relayed": detect.relayed_names(clean),
+                         "decided": day, "decided_phrase": phrase})
         save(root, data)
 
 
@@ -113,6 +115,14 @@ def latest_quote(root: str, session: str = "", statement: str = "", who: str = "
     return sid, quote
 
 
+def session_info(root: str, session: str) -> dict:
+    """What the session's latest flagged message said about who decided and when (for the source fields)."""
+    if not session:
+        return {}
+    sess = load(root)["sessions"].get(session) or {}
+    return {k: sess.get(k) for k in ("relayed", "decided", "decided_phrase", "sentences") if sess.get(k)}
+
+
 def take_unshown(root: str, session: str, ids: list) -> list:
     """Return the ids not yet shown in this session and mark them shown (once per session per rule)."""
     if not ids:
@@ -148,6 +158,12 @@ def count_violation(root: str, key: str, rule: dict, turn: str = "") -> tuple:
     return len([x for x in turns if x != tid]), first
 
 
+def seen_violations(root: str, key: str, turn: str = "") -> int:
+    """Violations actually observed by the hooks in other turns (reports via `enforce --violated` excluded)."""
+    rec = (load(root).get("violations") or {}).get(key) or {}
+    return len([x for x in rec.get("turns", []) if x != (turn or "?") and not str(x).startswith("reported:")])
+
+
 def mark_violated(root: str, key: str, rule: dict) -> int:
     """A broken rule reported by Claude or the user: the count becomes at least 1 (next violation is denied)."""
     with util.locked(root):
@@ -163,6 +179,35 @@ def mark_violated(root: str, key: str, rule: dict) -> int:
 
 def violation_counts(root: str) -> dict:
     return {k: v.get("count", 0) for k, v in (load(root).get("violations") or {}).items()}
+
+
+MAX_STALE_KEYS = 300
+
+
+def _stale_key(f: dict) -> str:
+    import hashlib
+    where = f.get("where", "").rsplit(":", 1)[0] if f.get("where", "").startswith(("CLAUDE", ".claude")) else f.get("where", "")
+    raw = "\x00".join([where, " ".join((f.get("line") or "").split()), f.get("token", ""), f.get("problem", ""),
+                        f.get("fix", "")])
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def take_new_stale(root: str, findings: list) -> list:
+    """Stale findings not raised before. A line is raised at most once until the line itself or what it points at
+    changes (the key covers the file, line text, token, problem and proposed fix). Persisted in the project."""
+    if not findings:
+        return []
+    with util.locked(root):
+        data = load(root)
+        raised = data.setdefault("stale_raised", {})
+        new = [f for f in findings if _stale_key(f) not in raised]
+        if new:
+            for f in new:
+                raised[_stale_key(f)] = util.today()
+            if len(raised) > MAX_STALE_KEYS:
+                data["stale_raised"] = dict(sorted(raised.items(), key=lambda kv: kv[1])[-MAX_STALE_KEYS:])
+            save(root, data)
+    return new
 
 
 def take_missed_lessons(root: str) -> list:

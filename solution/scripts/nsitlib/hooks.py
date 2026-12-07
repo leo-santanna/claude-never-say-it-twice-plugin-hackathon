@@ -34,13 +34,16 @@ def protocol() -> str:
     c = _cmd()
     return (
         "never-say-it-twice (project memory) is active. When the user states a durable project decision, convention "
-        "or fact (often in passing), record it before you finish, with the reason given:\n"
-        '  {c} add --statement "<the rule only>" --why "<reason given>" --who "<person the message names as deciding, '
-        'else exactly: user>" [--topic <kebab-topic>] [--supersedes <id>] [--until branch:<b>|tag:<t>|version:<x.y>|'
-        'date:<YYYY-MM-DD>] and at most one scope: --paths "src/db/**" if it is limited to folders ("code in src/" -> '
-        '"src/**"); --tasks "migration" if it applies to a kind of task; --commands "git commit" if it applies when a '
-        "command runs.\nExit 3 = related rules exist: rerun with --supersedes <id> or --also. Do not record secrets or "
-        "one-off task details. Rules under 'Project rules' in CLAUDE.md carry why/source: follow them."
+        "or fact (often in passing), record it before you finish:\n"
+        '  {c} add --statement "<the rule only>" --why "<reason given; else \'inferred: <reason the chat clearly '
+        'supports>\' or \'not stated\'; never the rule restated>" --who "<person the message names as deciding, else: '
+        'user>" [--topic <kebab>] [--supersedes <id>] [--until branch:<b>|tag:<t>|version:<x.y>|date:<YYYY-MM-DD>] '
+        'and at most one scope: --paths "src/db/**" (folders; "code in src/" -> "src/**") | --tasks "migration" (a kind of task) | --commands '
+        '"git commit" (when a command runs).\nExit 3 = related rules exist: rerun with --supersedes <id> or --also. '
+        "No secrets, no one-off task details. Follow the rules under 'Project rules' in CLAUDE.md.\n"
+        "A documented/suggested route that does not work here, replaced by one that does, is a lesson even if nothing "
+        'failed: --statement "Use `<works>`, not `<documented>`" --why "<docs say X; here Y>" --who "learned in this '
+        'project".\nTo get a change approved, propose one exact change a plain \'yes\' applies; no menu.'
     ).format(c=c)
 
 
@@ -70,8 +73,9 @@ def _stale_notice(findings: list) -> str:
         lines.append("- {} `{}`: {}; {}".format(f["where"], f["token"], f["problem"], fix))
     if len(findings) > 6:
         lines.append("- ... {} more".format(len(findings) - 6))
-    lines.append("Tell the user what is stale. Update lines that have a proposed fix (it is unambiguous: a moved file or "
-                 "renamed script). For 'no replacement found', do not guess: ask the user what the line should say. "
+    lines.append("Raised once (not repeated next session). Update lines that have a proposed fix (unambiguous: a moved "
+                 "file or renamed script) and tell the user. For 'no replacement found', do not guess and do not offer "
+                 "options: propose ONE exact change (the full new line, or removing it) that a plain 'yes' applies. "
                  "For never-say-it-twice rules record the corrected rule with --supersedes <id>.")
     return "\n".join(lines)
 
@@ -103,7 +107,7 @@ def session_start(payload: dict, root: str) -> dict:
         parts.append("A lesson from an earlier session was not recorded (a command failed, another worked):\n"
                      + "\n".join("- " + q for q in missed)
                      + "\nUse the working command. If that is how this project works, record it now ({} add ...).".format(_cmd()))
-    findings = conditions.scan_staleness(root, data)
+    findings = state.take_new_stale(root, conditions.scan_staleness(root, data))
     if findings:
         parts.append(_stale_notice(findings))
     return _emit("SessionStart", "\n\n".join(parts), SESSION_START_TOKENS)
@@ -172,6 +176,15 @@ def _turn(payload: dict) -> str:
     return payload.get("prompt_id") or payload.get("session_id") or ""
 
 
+def _history(root: str, rule: dict, turn: str) -> str:
+    """Only claim earlier violations that were actually seen."""
+    from . import state
+    seen = state.seen_violations(root, rule["key"], turn)
+    if seen:
+        return "It was broken {} before, so it is now enforced.".format("once" if seen == 1 else "{} times".format(seen))
+    return "It was reported as broken earlier, so code now enforces it."
+
+
 def _violation(payload: dict, root: str, rule: dict) -> dict:
     from . import state
     turn = _turn(payload)
@@ -185,11 +198,10 @@ def _violation(payload: dict, root: str, rule: dict) -> dict:
                 "undo it and do it the project's way. Any later violation (next request or session) will be blocked.").format(
                     r=rule["rule"], s=rule["source"], w=why)
         return _emit("PreToolUse", text, EVENT_TOKENS)
-    reason = ('Blocked by never-say-it-twice: this breaks the project rule "{r}" ({s}).{w} It was already broken '
-              "{n} before, so it is now enforced. Do it the project's way instead. If it really must be done, "
+    reason = ('Blocked by never-say-it-twice: this breaks the project rule "{r}" ({s}).{w} {hist} '
+              "Do it the project's way instead. If it really must be done, "
               "ask the user to lift the rule; do not work around it. {lift}").format(
-                  r=rule["rule"], s=rule["source"], w=why, n="once" if prior == 1 else "{} times".format(prior),
-                  lift=_lift_how(rule))
+                  r=rule["rule"], s=rule["source"], w=why, hist=_history(root, rule, turn), lift=_lift_how(rule))
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                    "permissionDecisionReason": util.cap_text(reason, EVENT_TOKENS)}}
 
@@ -246,8 +258,21 @@ def post_tool_use_failure(payload: dict, root: str) -> dict:
     from . import lessons
     resp = payload.get("tool_response")
     err = resp if isinstance(resp, str) else (resp or {}).get("error") or (resp or {}).get("stderr") or str(resp or "")
-    lessons.note_failure(root, payload.get("session_id") or "", (payload.get("tool_input") or {}).get("command", ""), err)
-    return _guard_after(payload, root)  # a failing command may still have changed a protected file
+    session, command = payload.get("session_id") or "", (payload.get("tool_input") or {}).get("command", "")
+    lessons.note_failure(root, session, command, err)
+    guarded = _guard_after(payload, root)  # a failing command may still have changed a protected file
+    if guarded:
+        return guarded
+    return _missing_notice(lessons.note_missing(root, session, command, err, failed=True))
+
+
+def _missing_notice(tools: list) -> dict:
+    if not tools:
+        return {}
+    t = ", ".join("`{}`".format(x) for x in tools)
+    return _emit("PostToolUse", ("never-say-it-twice: {} is not available here. If the project's docs or instructions "
+                                 "name it and another route works, that is a lesson for the next session (record it "
+                                 "once it works).").format(t), EVENT_TOKENS)
 
 
 def post_tool_use(payload: dict, root: str) -> dict:
@@ -262,14 +287,26 @@ def post_tool_use(payload: dict, root: str) -> dict:
     resp = payload.get("tool_response")
     output = resp if isinstance(resp, str) else "\n".join(
         str((resp or {}).get(k) or "") for k in ("stdout", "stderr", "output", "error"))
-    if lessons.looks_failed(output):  # exit status hidden by `; echo $?` or `|| true`
-        lessons.note_failure(root, payload.get("session_id") or "", command, output)
-        return {}
+    session = payload.get("session_id") or ""
+    missing = lessons.note_missing(root, session, command, output, failed=False)
+    if missing or lessons.looks_failed(output):  # exit status hidden by `; echo $?` or `|| true`
+        if lessons.looks_failed(output):
+            lessons.note_failure(root, session, command, output)
+        return _missing_notice(missing)
     if not os.path.exists(util.nsit_path(root, "state.json")):
         return {}
-    hit = lessons.match_success(root, payload.get("session_id") or "", command)
+    hit = lessons.match_success(root, session, command)
     if not hit:
-        return {}
+        route = lessons.match_route(root, session, command)
+        if not route:
+            return {}
+        text = ("never-say-it-twice: {l}. If this replaces a route the project's docs or instructions give, the next "
+                "session will try the documented route first unless this is recorded. Record it now (project memory, "
+                "not a code change; adjust the wording):\n"
+                '  {c} add --statement "Use `{g}`, not `{t}`" --why "<what the docs say vs. what works here>" '
+                '--who "learned in this project"\nIf it is unrelated to the missing tool, run: {c} skip').format(
+                    l=route["lesson"], g=route["good"], t=route["tool"], c=_cmd())
+        return _emit("PostToolUse", text, EVENT_TOKENS)
     bad, good = lessons.clean_command(hit["cmd"])[:120], lessons.clean_command(command)[:120]
     text = ("never-say-it-twice: `{b}` failed earlier in this session ({e}), and `{g}` worked. The next session will "
             "hit the same failure unless this is recorded, so record it now (project memory, not a change to the "
@@ -305,10 +342,10 @@ def _guard_after(payload: dict, root: str) -> dict:
                     f=shown, r=rule["rule"], s=rule["source"], w=why, rs=restore[0].lower() + restore[1:])
     else:
         text = ('Blocked by never-say-it-twice: that command changed {f}, which the project rule "{r}" ({s}) protects.{w} '
-                "The rule was already broken {n} before, so it is enforced. {rs}, do not work around it, and ask the "
+                "{hist} {rs}, do not work around it, and ask the "
                 "user to lift the rule if the change is really needed. {lift}").format(
                     f=shown, r=rule["rule"], s=rule["source"], w=why, rs=restore,
-                    n="once" if prior == 1 else "{} times".format(prior), lift=_lift_how(rule))
+                    hist=_history(root, rule, _turn(payload)), lift=_lift_how(rule))
     return _emit("PostToolUse", text, EVENT_TOKENS)
 
 
@@ -322,12 +359,12 @@ def stop(payload: dict, root: str) -> dict:
         return {}
     state.mark_nagged(root, session)
     if sig.get("kind") == "lesson":
-        reason = ("never-say-it-twice: a command failed and another one fixed it in this session, but the lesson was not "
-                  "recorded:\n  {q}\nRecording it is not a change to the project's code: it is project memory, so the "
+        reason = ("never-say-it-twice: a command or documented route did not work in this session and another one did, "
+                  "but the lesson was not recorded:\n  {q}\nRecording it is not a change to the project's code: it is project memory, so the "
                   "next session runs the right command first. Record it now:\n"
-                  '  {c} add --statement "Run `<working>`, not `<failed>`" --why "<what goes wrong>" --who "learned from '
-                  'a failed command"\nOnly if it was your typo or a transient glitch, run: {c} skip\nThen finish your '
-                  "answer as before.").format(q=sig.get("quote", ""), c=_cmd())
+                  '  {c} add --statement "Run `<working>`, not `<failed or documented>`" --why "<what goes wrong>" --who '
+                  '"learned in this project"\nOnly if it was your typo, a transient glitch or unrelated, run: {c} skip\n'
+                  "Then finish your answer as before.").format(q=sig.get("quote", ""), c=_cmd())
         return {"decision": "block", "reason": util.cap_text(reason, EVENT_TOKENS)}
     reason = ("never-say-it-twice: the user's message looked like a project decision but nothing was recorded:\n"
               '  "{q}"\nIf it states a durable rule or fact for this project, record it now with its reason:\n'

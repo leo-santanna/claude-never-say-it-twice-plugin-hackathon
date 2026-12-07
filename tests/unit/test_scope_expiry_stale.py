@@ -297,4 +297,4 @@ class StrictFixTests(ProjectCase):
         self.write("CLAUDE.md", "Deploy with `scripts/ship.sh`.\n")
         out = ctx(hook("SessionStart", {"cwd": self.root}))
         self.assertIn("no replacement found", out)
-        self.assertIn("ask the user", out)
+        self.assertIn("propose ONE exact change", out)

@@ -27,7 +27,7 @@ class HookTests(ProjectCase):
         self.assertEqual(proc.returncode, 0)
         ctx = json.loads(proc.stdout)["hookSpecificOutput"]["additionalContext"]
         self.assertIn("nsit.py\" add --statement", ctx)
-        self.assertLessEqual(util.approx_tokens(ctx), 250)
+        self.assertLessEqual(util.approx_tokens(ctx), 330)  # target: <= 800 at SessionStart
         self.assertFalse(os.path.exists(os.path.join(self.root, ".claude")))
 
     def test_session_start_renders_and_injects_when_out_of_sync(self):
@@ -98,9 +98,9 @@ class CliTests(ProjectCase):
     def test_add_json_and_rejection(self):
         p = self.nsit("add", "--json", "-", stdin=json.dumps(sample_rule()))
         self.assertEqual(p.returncode, 0, p.stderr)
-        bad = self.nsit("add", "--statement", "x")
+        bad = self.nsit("add", "--why", "x")
         self.assertEqual(bad.returncode, 2)
-        self.assertIn("needs a why", bad.stderr)
+        self.assertIn("needs a statement", bad.stderr)
 
     def test_redact_command(self):
         p = self.nsit("redact", stdin="token=" + "abcdefghijk123")

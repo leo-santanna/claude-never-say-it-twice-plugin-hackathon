@@ -59,8 +59,19 @@ def rule_line(rule: dict) -> str:
     exp = rule.get("expires")
     if exp:
         line += " Until: {}.".format(until_text(exp))
-    who = ", ".join(x for x in (src.get("who"), _date(src.get("when", ""))) if x)
-    return "{} Source: {} [{}]".format(line, who, rule.get("id", ""))
+    return "{} Source: {} [{}]".format(line, source_text(src), rule.get("id", ""))
+
+
+def source_text(src: dict) -> str:
+    """'user, 2026-12-07' or 'Marta (relayed by user), decided 2026-12-06 (yesterday), recorded 2026-12-07'."""
+    rec = _date(src.get("when", ""))
+    dec = src.get("decided") or ""
+    if dec and dec != rec:
+        when = "decided {}{}, recorded {}".format(dec, " ({})".format(src["decided_phrase"]) if src.get("decided_phrase")
+                                                 else "", rec)
+    else:
+        when = rec
+    return ", ".join(x for x in (src.get("who"), when) if x)
 
 
 def claude_block(rules: list, hook_rules: int = 0) -> str:
@@ -149,8 +160,10 @@ def ledger_md(data: dict, enforced: list | None = None) -> str:
             scope = r.get("scope") or {}
             lines.append("### {} {}".format(r["id"], r["statement"]))
             lines.append("- Why: {}".format(r["why"]))
-            lines.append("- Source: {} on {}{}".format(
-                src.get("who", "?"), src.get("when", "?"),
+            lines.append("- Source: {}{}{}".format(
+                src.get("who", "?"), " on {}".format(src.get("when", "?")) if not src.get("decided") else
+                ", decided {}{}; recorded {}".format(src["decided"], ' ("{}")'.format(src["decided_phrase"])
+                                                     if src.get("decided_phrase") else "", src.get("when", "?")),
                 " (session {})".format(src["session"][:8]) if src.get("session") else ""))
             if src.get("quote"):
                 lines.append('- Quote: "{}"'.format(src["quote"]))

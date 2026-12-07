@@ -21,8 +21,56 @@ EXPIRY_TYPES = ("date", "branch_merged", "tag", "version", "file_exists", "manua
 ENFORCE_MODES = ("remind", "block")
 
 
+NOT_STATED = "not stated"
+_NO_REASON = {"", "none", "n/a", "na", "-", "not given", "no reason", "no reason given", "unknown", "not stated"}
+
+
 class LedgerError(ValueError):
     pass
+
+
+def fill_source(fields: dict, sid: str, quote: str, info: dict) -> list:
+    """Who, when and why from the user's own words (deterministic). Returns notes for the add output.
+
+    who:  '<Name> (relayed by user)' when the message names who decided, else 'user'; lessons keep 'learned ...'.
+          A name the conversation does not contain (git config, a guess) is never kept.
+    when: source.when is when it was recorded; source.decided is the date the user gave ('yesterday').
+    why:  a why that only restates the rule becomes the reason the user stated, else 'not stated'."""
+    from . import detect
+    notes = []
+    src = fields["source"]
+    text = " ".join(x for x in (src.get("quote") or "", quote, " ".join(info.get("sentences") or [])) if x)
+    given = (src.get("who") or "").strip()
+    if not given.lower().startswith("learned") and sid:
+        names = detect.relayed_names(text) + [n for n in info.get("relayed") or [] if n not in text]
+        who = "user" if not names else detect.resolve_who(given, " ".join("{} said".format(n) for n in names))
+        if who != given:
+            notes.append("who: {} (from the user's message{})".format(
+                who, "" if who != "user" or not given or given == "user" else "; '{}' is not named there".format(given)))
+        src["who"] = who
+    elif not given:
+        src["who"] = "user"
+    today = util.today()
+    day, phrase = detect.decided_date(src.get("quote") or quote, today)
+    if not day and info.get("decided"):
+        day, phrase = info["decided"], info.get("decided_phrase", "")
+    when = (src.get("when") or "")[:10]
+    if not day and re.match(r"^\d{4}-\d{2}-\d{2}$", when) and when <= today:
+        day, phrase = when, ""
+    if day:
+        src["decided"], src["decided_phrase"] = day, phrase
+        if day != today:
+            notes.append("decided: {}{} (recorded {})".format(day, " ('{}')".format(phrase) if phrase else "", today))
+    src["when"] = util.now_iso()
+    why = " ".join((fields.get("why") or "").split())
+    if why.lower().strip(" .") in _NO_REASON or detect.restates(why, fields.get("statement") or ""):
+        reason = detect.stated_reason(text)
+        new = reason if reason and not detect.restates(reason, fields.get("statement") or "") else NOT_STATED
+        if why.lower().strip(" .") != new:
+            notes.append("why: {} ({})".format(new, "the reason the user gave" if new != NOT_STATED else
+                                               "no reason was given; a why must not restate the rule"))
+        fields["why"] = new
+    return notes
 
 
 def ledger_path(root: str) -> str:
@@ -70,7 +118,7 @@ def normalize(fields: dict, rule_id: str) -> dict:
     if not statement:
         raise LedgerError("a rule needs a statement")
     if not why:
-        raise LedgerError("a rule needs a why (the reason given)")
+        why = NOT_STATED
     if not (src.get("who") or "").strip():
         raise LedgerError("a rule needs source.who (who said it)")
     scope = dict(fields.get("scope") or {})
@@ -105,6 +153,8 @@ def normalize(fields: dict, rule_id: str) -> dict:
             "when": src.get("when") or now,
             "session": src.get("session") or os.environ.get("CLAUDE_CODE_SESSION_ID", ""),
             "quote": (src.get("quote") or "").strip(),
+            "decided": src.get("decided") or "",
+            "decided_phrase": src.get("decided_phrase") or "",
         },
         "scope": scope,
         "expires": expires,
@@ -203,8 +253,9 @@ def _supersede(data: dict, ids: list, new: dict) -> list:
 
 
 class AddResult(object):
-    def __init__(self, status: str, rule: dict, replaced=None, conflicts=None):
+    def __init__(self, status: str, rule: dict, replaced=None, conflicts=None, notes=None):
         self.status = status  # added | duplicate | conflict
+        self.notes = notes or []
         self.rule = rule
         self.replaced = replaced or []
         self.conflicts = conflicts or []
@@ -234,6 +285,7 @@ def add_rule(root: str, fields: dict, also: bool = False) -> AddResult:
         if not (src.get("quote") or "").strip():
             src["quote"] = quote
         fields["source"] = src
+        notes = fill_source(fields, sid, quote, _state.session_info(root, sid))
         rule_id = "r{:04d}".format(int(data.get("next_id", 1)))
         rule = normalize(fields, rule_id)
 
@@ -273,7 +325,7 @@ def add_rule(root: str, fields: dict, also: bool = False) -> AddResult:
         data["next_id"] = int(data.get("next_id", 1)) + 1
         save(root, data)
     _state.note_write(root)
-    return AddResult("added", rule, replaced=replaced)
+    return AddResult("added", rule, replaced=replaced, notes=notes)
 
 
 def active(data: dict) -> list:

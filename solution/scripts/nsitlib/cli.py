@@ -63,12 +63,15 @@ def _cmd_add(args) -> int:
         print("nsit: NOT saved yet: related active rules exist:")
         for r in res.conflicts:
             print("  " + render.rule_line(r))
-        print("Rerun the same command with --supersedes <id>[,<id>] if the new rule replaces them "
-              "(the old line is retired, not kept beside it), or with --also if both apply.")
+        print("Decide from the conversation, do not ask the user to choose: rerun the same command with "
+              "--supersedes <id>[,<id>] if the new rule replaces them (the old line is retired, not kept beside it), "
+              "or with --also if both apply. If you must ask, propose one concrete change that a plain 'yes' applies.")
         return 3
     render.render(root)
     r = res.rule
     print("nsit: saved {}: {}".format(r["id"], render.rule_line(r)[2:]))
+    for note in res.notes:
+        print("nsit: " + note)
     if res.replaced:
         print("nsit: replaced {} (kept in the audit log as superseded)".format(", ".join(res.replaced)))
     print("nsit: scope: {}. Apply it from now on in this session too.".format(render.scope_text(r)))

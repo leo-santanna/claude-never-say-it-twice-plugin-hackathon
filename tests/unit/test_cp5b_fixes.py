@@ -1,0 +1,217 @@
+"""CP5b fix round: stale-line nagging, lessons without a failure, why/who/when from the user's words, one proposal,
+honest block wording."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+
+from helpers import NSIT, ProjectCase, sample_rule
+from nsitlib import conditions, detect, enforce, ledger, lessons, render, state, util
+
+
+def hook(event, payload):
+    p = subprocess.run([sys.executable, NSIT, "hook", event], input=json.dumps(payload),
+                       capture_output=True, text=True, timeout=20)
+    assert p.returncode == 0, p.stderr
+    return json.loads(p.stdout) if p.stdout else {}
+
+
+def ctx(out):
+    hso = (out or {}).get("hookSpecificOutput") or {}
+    return hso.get("additionalContext", "") or hso.get("permissionDecisionReason", "") or (out or {}).get("reason", "")
+
+
+PKG = json.dumps({"name": "x", "scripts": {"lint": "eslint .", "test": "node test.js"}})
+
+
+class StaleNaggingTests(ProjectCase):
+    def setUp(self):
+        super().setUp()
+        self.write("package.json", PKG)
+        self.write("src/index.js", "")
+
+    def tokens(self, text):
+        ctx_ = {"scripts": conditions._scripts(self.root), "make": None, "task": conditions._task_targets(self.root),
+                "just": None, "files": conditions._project_files(self.root)}
+        return [f["token"] for f in conditions.scan_text(self.root, text, "CLAUDE.md", ctx_)]
+
+    def test_conditional_or_optional_lines_are_not_flagged(self):
+        for line in ("- Format with `scripts/fmt.sh` if installed.",
+                     "- Optional: run `npm run lint:legacy` before pushing.",
+                     "- Use `tools/check.py` when present.",
+                     "- If `docs/build.sh` is available, build the docs with it.",
+                     "- Run `npm run e2e` if you have the browsers set up."):
+            self.assertEqual(self.tokens(line), [], line)
+        self.assertEqual(self.tokens("- Run `npm run lint:legacy` before pushing."), ["npm run lint:legacy"])
+
+    def test_missing_external_tools_and_prose_are_not_stale(self):
+        for line in ("- Lint with `node_modules/.bin/eslint src`.",
+                     "- Tests: `.venv/bin/pytest -q`.",
+                     "- Type-check with `pnpm tsc --noEmit`.",
+                     "- Reads and/or writes go through the client/server layer.",
+                     "- Rebase on `origin/main` first.",
+                     "- See github.com/acme/tooling for the CI image.",
+                     "- Build output goes to `dist/app.js`."):
+            self.assertEqual(self.tokens(line), [], line)
+        # real project anchors still are
+        self.assertEqual(self.tokens("- Helpers live in `src/utils/format.js`."), ["src/utils/format.js"])
+        self.assertEqual(self.tokens("- Deploy with `scripts/deploy.sh`."), ["scripts/deploy.sh"])
+
+    def test_task_targets_are_anchors(self):
+        self.write("Taskfile.yml", "version: '3'\ntasks:\n  build:\n    cmds: [go build]\n  test:\n    cmds: [go test]\n")
+        self.assertEqual(self.tokens("- Run `task lint` before pushing."), ["task lint"])
+        self.assertEqual(self.tokens("- Run `task test` before pushing."), [])
+
+    def test_raised_once_per_line_across_sessions_until_line_or_anchor_changes(self):
+        self.write("CLAUDE.md", "# Notes\n- Run `npm run lint:legacy` before committing.\n- Keep it small.\n")
+        start = lambda sid: ctx(hook("SessionStart", {"cwd": self.root, "session_id": sid, "source": "startup"}))
+        first = start("s1")
+        self.assertIn("lint:legacy", first)
+        self.assertIn("propose ONE exact change", first)
+        for sid in ("s2", "s3", "s4"):  # unanswered: not raised again
+            self.assertNotIn("lint:legacy", start(sid))
+            self.assertNotIn("Possibly stale", start(sid))
+        # the anchor changes (new scripts): the problem text changes, so it is raised again, once
+        self.write("package.json", json.dumps({"scripts": {"lint": "eslint .", "check": "tsc"}}))
+        self.assertIn("lint:legacy", start("s5"))
+        self.assertNotIn("lint:legacy", start("s6"))
+        # the line changes (still wrong): raised again
+        self.write("CLAUDE.md", "# Notes\n- Always run `npm run lint:legacy` before committing.\n")
+        self.assertIn("lint:legacy", start("s7"))
+        self.assertNotIn("lint:legacy", start("s8"))
+
+
+class RouteLessonTests(ProjectCase):
+    def post(self, cmd, out="", sid="s", failed=False):
+        if failed:
+            return hook("PostToolUseFailure", {"cwd": self.root, "session_id": sid, "tool_name": "Bash",
+                                               "tool_input": {"command": cmd}, "tool_response": out})
+        return hook("PostToolUse", {"cwd": self.root, "session_id": sid, "tool_name": "Bash",
+                                    "tool_input": {"command": cmd}, "tool_response": {"stdout": out}})
+
+    def test_missing_tool_detection(self):
+        m = lessons.missing_tools
+        self.assertEqual(m("command -v ruff", "", True), ["ruff"])
+        self.assertEqual(m("which poetry 2>/dev/null; echo $?", "1", False), ["poetry"])
+        self.assertEqual(m('command -v ruff || echo "ruff not installed"', "ruff not installed", False), ["ruff"])
+        self.assertEqual(m("pnpm test", "zsh: command not found: pnpm", True), ["pnpm"])
+        self.assertEqual(m("ls node_modules/.bin/eslint", "No such file or directory", True), ["eslint"])
+        self.assertEqual(m("which node", "/usr/local/bin/node", False), [])
+        self.assertEqual(m("node --version", "v20.11.0", False), [])
+        self.assertEqual(m("npm test", "3 passing", False), [])
+
+    def test_probe_then_other_route_arms_lesson_without_any_failed_command(self):
+        state.ensure_gitignore(self.root)
+        note = self.post('command -v ruff || echo "ruff not installed"', "ruff not installed")
+        self.assertIn("`ruff` is not available here", ctx(note))
+        self.assertEqual(self.post("git status"), {})  # not a route
+        out = ctx(self.post("python3 -m flake8 src"))
+        self.assertIn("`ruff` is not available here", out)
+        self.assertIn("python3 -m flake8 src", out)
+        self.assertIn('--who "learned in this project"', out)
+        stop = hook("Stop", {"cwd": self.root, "session_id": "s"})
+        self.assertEqual(stop.get("decision"), "block")
+        self.assertIn("did not work", stop["reason"])
+        # the lesson's quote is the evidence, not the user's task
+        r = ledger.add_rule(self.root, {"statement": "Use `python3 -m flake8`, not `ruff`",
+                                        "why": "the docs say ruff, but ruff is not installed here",
+                                        "source": {"who": "learned in this project", "session": "s"}}).rule
+        self.assertIn("ruff", r["source"]["quote"])
+        self.assertIn("flake8", r["source"]["quote"])
+        self.assertEqual(r["source"]["who"], "learned in this project")
+
+    def test_command_not_found_failure_then_other_tool(self):
+        state.ensure_gitignore(self.root)
+        self.post("pnpm test", "zsh: command not found: pnpm", failed=True)
+        out = ctx(self.post("npm test", "3 passing"))
+        self.assertIn("pnpm", out)
+        self.assertIn("npm test", out)
+
+    def test_skip_clears_route_lesson(self):
+        state.ensure_gitignore(self.root)
+        self.post("command -v docker", "", failed=True)
+        self.post("make build")
+        subprocess.run([sys.executable, NSIT, "skip"], capture_output=True, text=True)
+        self.assertEqual(hook("Stop", {"cwd": self.root, "session_id": "s"}), {})
+
+
+class SourceFieldTests(ProjectCase):
+    def prompt(self, text, sid="s1"):
+        os.environ["CLAUDE_CODE_SESSION_ID"] = sid
+        hook("UserPromptSubmit", {"cwd": self.root, "session_id": sid, "prompt": text})
+
+    def add(self, **over):
+        fields = {"statement": "Use npm for everything.", "why": "We use npm.", "source": {"who": "Leo Example"}}
+        fields.update(over)
+        return ledger.add_rule(self.root, fields, also=True)
+
+    def test_why_never_restates_the_rule(self):
+        self.prompt("From now on use npm for everything, because the new CI image only ships npm.")
+        res = self.add()
+        self.assertEqual(res.rule["why"], "because the new CI image only ships npm.")
+        self.prompt("From now on we use tabs for indentation in this repo.", sid="s2")
+        r2 = ledger.add_rule(self.root, {"statement": "Use tabs for indentation.", "why": "We use tabs.",
+                                         "source": {"who": "user"}}, also=True).rule
+        self.assertEqual(r2["why"], ledger.NOT_STATED)
+        r3 = ledger.add_rule(self.root, {"statement": "Prefer small PRs.", "why": "inferred: reviews were slow",
+                                         "source": {"who": "user"}}, also=True).rule
+        self.assertEqual(r3["why"], "inferred: reviews were slow")
+
+    def test_who_is_user_unless_the_message_names_the_decider(self):
+        self.prompt("From now on use npm for everything, because the CI image only ships npm.")
+        self.assertEqual(self.add().rule["source"]["who"], "user")  # a git-config-like name is never kept
+        self.prompt("Marta said on the call that we use npm from now on, because CI only ships npm.", sid="s2")
+        whos = {self.add(statement="Use npm, not pnpm.", source={"who": g}).rule["source"]["who"]
+                for g in ("Marta", "user", "Leo Example", "")}
+        self.assertEqual(whos, {"Marta (relayed by user)"})  # same input, same who
+
+    def test_who_kept_without_session_context(self):
+        r = ledger.add_rule(self.root, sample_rule()).rule  # e.g. a person running the CLI
+        self.assertEqual(r["source"]["who"], "Dana (tech lead)")
+
+    def test_relative_decision_date_is_resolved_and_recorded_date_kept(self):
+        self.prompt("Yesterday we decided to use npm for everything, because the CI image only ships npm.")
+        r = self.add().rule
+        today = util.today()
+        self.assertNotEqual(r["source"]["decided"], today)
+        self.assertEqual(r["source"]["when"][:10], today)
+        line = render.rule_line(r)
+        self.assertIn("decided {} (Yesterday), recorded {}".format(r["source"]["decided"], today), line)
+
+    def test_detectors(self):
+        self.assertEqual(detect.relayed_names("Per Ken, no more mocks."), ["Ken"])
+        self.assertEqual(detect.relayed_names("On Monday's call we dropped Redis."), [])
+        self.assertEqual(detect.relayed_names("Marta (our lead) said to use tabs"), ["Marta"])
+        self.assertEqual(detect.decided_date("On Monday's call we decided X", "2026-12-09")[0], "2026-12-07")
+        self.assertEqual(detect.decided_date("last Monday we agreed", "2026-12-07")[0], "2026-11-30")
+        self.assertEqual(detect.decided_date("we use npm until Friday", "2026-12-07")[0], "")
+        self.assertEqual(detect.decided_date("decided on Dec 3", "2026-12-07")[0], "2026-12-03")
+        self.assertTrue(detect.restates("we use pnpm", "Use pnpm"))
+        self.assertFalse(detect.restates("the CI image only ships npm", "Use npm"))
+
+
+class BlockWordingTests(ProjectCase):
+    def test_reported_only_violation_does_not_claim_it_was_seen(self):
+        self.write("CLAUDE.md", "- Never edit files in legacy/.\n")
+        self.write("legacy/report.js", "x\n")
+        rules = enforce.compile_project(self.root, None)
+        state.mark_violated(self.root, rules[0]["key"], rules[0])
+        out = hook("PreToolUse", {"cwd": self.root, "session_id": "s", "prompt_id": "p1", "tool_name": "Edit",
+                                  "tool_input": {"file_path": os.path.join(self.root, "legacy/report.js"),
+                                                 "old_string": "x", "new_string": "y"}})
+        text = ctx(out)
+        self.assertIn("Blocked by never-say-it-twice", text)
+        self.assertNotIn("already broken", text)
+        self.assertNotIn("was broken", text)
+        self.assertIn("reported as broken", text)
+
+
+class PackagingTests(ProjectCase):
+    def test_marketplace_description_is_real(self):
+        here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        with open(os.path.join(here, ".claude-plugin", "marketplace.json"), encoding="utf-8") as fh:
+            desc = json.load(fh)["plugins"][0]["description"]
+        self.assertNotIn("My entry", desc)
+        self.assertIn("memory", desc.lower())

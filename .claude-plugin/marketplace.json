@@ -1,11 +1,13 @@
 {
   "name": "never-say-it-twice",
-  "owner": { "name": "Leo Sant'Anna" },
+  "owner": {
+    "name": "Leo Sant'Anna"
+  },
   "plugins": [
     {
       "name": "never-say-it-twice",
       "source": "./solution",
-      "description": "My entry for the Never say it twice challenge."
+      "description": "Project memory for Claude Code: decisions said once in chat are recorded with why, who, when and scope, kept short and current (expiry, staleness, supersede), learned from failures, and enforced by hooks."
     }
   ]
 }

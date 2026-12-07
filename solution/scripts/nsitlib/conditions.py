@@ -176,6 +176,39 @@ _PKG_BUILTINS = {"install", "i", "ci", "add", "remove", "rm", "uninstall", "upda
                  "view", "pack", "version", "config", "set", "get", "login", "logout", "whoami", "cache", "prune",
                  "dedupe", "store", "env", "help", "-v", "--version", "global", "workspace", "workspaces", "import",
                  "fetch", "rebuild", "patch", "start", "test", "t", "run", "npx"}
+# A line that is itself conditional/optional is not stale because the thing is absent.
+_CONDITIONAL = re.compile(
+    r"(?i)\b(?:optional(?:ly)?|if\s+(?:you\s+have|any|needed|present|available|installed|enabled|configured|exists?)|"
+    r"(?:when|where|whenever)\s+(?:present|available|installed|enabled|configured|it\s+exists)|"
+    r"(?:if|when|unless)\b[^;\n]{0,60}?\b(?:is|are|isn'?t|aren'?t|gets?|was)?\s*(?:installed|available|present|"
+    r"exists?|configured|enabled|set\s+up|on\s+(?:your\s+)?PATH|missing|absent)\b)")
+# Installed/generated trees: a missing file there is a missing tool or build output, not a stale instruction.
+_GENERATED = {"node_modules", ".venv", "venv", "env", ".env", "vendor", "target", "dist", "build", "out", ".tox",
+              "__pycache__", "site-packages", ".cache", "coverage", ".next", ".nuxt", "bin", ".bin", ".local",
+              ".cargo", ".npm", ".yarn", ".pnpm-store"}
+_DOMAIN = re.compile(r"(?i)^[\w-]+(?:\.[\w-]+)*\.(?:com|org|net|io|dev|app|co|ai|gov|edu|sh|me|xyz|cloud)$")
+
+
+def conditional(line: str) -> bool:
+    return bool(_CONDITIONAL.search(line or ""))
+
+
+def _is_anchor(tok: str, root: str, in_code: bool) -> bool:
+    """A path token that names a project file/folder (not prose like 'and/or', a git ref, a URL, a domain path, or
+    something inside an installed/generated tree)."""
+    parts = [p for p in tok.split("/") if p not in ("", ".", "..")]
+    if not parts:
+        return False
+    if parts[0] in _GENERATED or _DOMAIN.match(parts[0]):
+        return False
+    has_ext = bool(os.path.splitext(parts[-1])[1]) and not parts[-1].startswith(".")
+    if len(parts) == 1:
+        return has_ext
+    if os.path.exists(os.path.join(root, parts[0])):
+        return True  # the folder exists: the named file inside it should too
+    return has_ext and (in_code or tok.startswith(("./", "../")) or "/" in tok)
+
+
 _SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", ".next", ".claude"}
 _MAX_FILES = 5000
 
@@ -227,20 +260,49 @@ def _path_fix(token: str, files: list) -> str:
 
 def _candidates(line: str) -> list:
     spans = _CODE.findall(line)
-    return spans if spans else [line]
+    return [(x, True) for x in spans] if spans else [(line, False)]
+
+
+def _task_targets(root: str):
+    """Taskfile.yml task names, or None without a Taskfile (top-level keys under `tasks:`)."""
+    for name in ("Taskfile.yml", "Taskfile.yaml", "taskfile.yml"):
+        text = util.read_text(os.path.join(root, name))
+        if text:
+            m = re.search(r"(?ms)^tasks:\s*\n(.*?)(?=^\S|\Z)", text)
+            if not m:
+                return []
+            ind = re.findall(r"(?m)^(\s+)[\w:.-]+\s*:", m.group(1))
+            lead = min((len(i) for i in ind), default=2)
+            return sorted(set(re.findall(r"(?m)^\s{%d}([\w:.-]+)\s*:" % lead, m.group(1))))
+    return None
+
+
+def _just_recipes(root: str):
+    for name in ("justfile", "Justfile", ".justfile"):
+        text = util.read_text(os.path.join(root, name))
+        if text:
+            return sorted(set(re.findall(r"(?m)^@?([A-Za-z0-9_-]+)(?:\s+[^:=\n]*)?:(?!=)", text)))
+    return None
+
+
+_TASK_CMD = re.compile(r"(?:^|[\s;&|(])(task|just)\s+([A-Za-z0-9_:.-]+)")
 
 
 def scan_text(root: str, text: str, label: str, ctx: dict) -> list:
     findings = []
     for n, line in enumerate(text.splitlines(), 1):
-        if not line.strip() or line.lstrip().startswith(("<!--", "---", "paths:")):
+        if not line.strip() or line.lstrip().startswith(("<!--", "---", "paths:")) or conditional(line):
             continue
-        for chunk in _candidates(line):
+        for chunk, in_code in _candidates(line):
             for tool, run, script in _PKG_CMD.findall(chunk):
                 scripts = ctx["scripts"]
                 if scripts is None or script in scripts or (not run and script in _PKG_BUILTINS):
                     continue
                 fix = _unique_rename(script, list(scripts))
+                if not run and tool != "npm" and not fix:
+                    continue  # `pnpm eslint` may run an installed binary: a tool, not a project script
+                if not in_code and not run and tool == "npm":
+                    continue  # prose like "npm packages"
                 findings.append({"where": "{}:{}".format(label, n), "token": "{} {}{}".format(tool, run, script),
                                  "problem": "package.json has no script '{}' (scripts: {})".format(
                                      script, ", ".join(sorted(scripts)) or "none"),
@@ -252,10 +314,19 @@ def scan_text(root: str, text: str, label: str, ctx: dict) -> list:
                     findings.append({"where": "{}:{}".format(label, n), "token": "make " + target,
                                      "problem": "the Makefile has no target '{}'".format(target),
                                      "fix": "make " + fix if fix else "", "line": line.strip()})
+            for kind, name in _TASK_CMD.findall(chunk):
+                targets = ctx.get("task") if kind == "task" else ctx.get("just")
+                if targets is not None and name not in targets and (in_code or kind == "just"):
+                    fix = _unique_rename(name, targets)
+                    findings.append({"where": "{}:{}".format(label, n), "token": "{} {}".format(kind, name),
+                                     "problem": "the {} has no {} '{}'".format(
+                                         "Taskfile" if kind == "task" else "justfile",
+                                         "task" if kind == "task" else "recipe", name),
+                                     "fix": "{} {}".format(kind, fix) if fix else "", "line": line.strip()})
             for token in _PATH.findall(chunk):
                 tok = token.rstrip(".,:;)")
-                if ("*" in tok or "://" in tok or tok.startswith(("/", "~", "@")) or "{" in tok or "<" in tok
-                        or tok.count("/") == 0 and not os.path.splitext(tok)[1]):
+                if ("*" in tok or "://" in tok or tok.startswith(("/", "~", "@", "$")) or "{" in tok or "<" in tok
+                        or not _is_anchor(tok, root, in_code)):
                     continue
                 if os.path.exists(os.path.join(root, tok)):
                     continue
@@ -270,7 +341,8 @@ def scan_text(root: str, text: str, label: str, ctx: dict) -> list:
 
 def scan_staleness(root: str, data: dict | None = None) -> list:
     """Stale references in instruction files (human lines too) and in hook-only ledger rules."""
-    ctx = {"scripts": _scripts(root), "make": _make_targets(root), "files": _project_files(root)}
+    ctx = {"scripts": _scripts(root), "make": _make_targets(root), "files": _project_files(root),
+           "task": _task_targets(root), "just": _just_recipes(root)}
     findings = []
     sources = [("CLAUDE.md", os.path.join(root, "CLAUDE.md")), ("CLAUDE.local.md", os.path.join(root, "CLAUDE.local.md"))]
     sources += [(os.path.relpath(p, root), p) for p in sorted(glob.glob(os.path.join(root, ".claude", "rules", "*.md")))]

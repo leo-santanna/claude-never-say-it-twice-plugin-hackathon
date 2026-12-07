@@ -140,3 +140,136 @@ def decision_quote(prompt: str, limit: int = 200) -> str:
     if len(out) > limit:
         out = out[: limit - 3].rstrip() + "..."
     return out
+
+
+# ---------------------------------------------------------------- source fields (who / when / why)
+# Deterministic, from the user's own words, so the same message always gives the same who/when.
+
+_NOT_NAMES = set("""I We You He She They It This That These Those There Here The A An Our My Your Their His Her
+Claude Everyone Someone Somebody Nobody Team Everybody Management Legal Security Ops Also Then So But And Or If When
+Yes No Ok Okay Please Note Heads Today Yesterday Tomorrow Monday Tuesday Wednesday Thursday Friday Saturday Sunday
+January February March April May June July August September October November December CI QA PM""".split())
+_NAME = r"([A-Z][a-z]+(?:\s[A-Z][a-z]+)?)"
+_RELAY = [
+    re.compile(_NAME + r"(?:\s*\([^)]{1,40}\))?(?:,\s*[^,]{1,40},)?\s+(?:just\s+|also\s+|has\s+|had\s+)?"
+               r"(?:said|says|decided|decides|wants|wanted|asked|asks|told\s+(?:us|me|the\s+team)|mentioned|insisted|"
+               r"agreed|confirmed|prefers|preferred|suggested|wrote|requested|ruled|announced|approved)\b"),
+    re.compile(r"(?i:\b(?:per|according\s+to|from|via))\s+" + _NAME + r"\b"),
+    re.compile(_NAME + r"'s\s+(?:call|decision|request|rule|idea|ask|orders?|preference|choice)\b"),
+]
+
+
+def relayed_names(text: str) -> list:
+    """People the user names as having made a decision ("Marta said ...", "per Ken", "Ana's call"), in order."""
+    out = []
+    for pattern in _RELAY:
+        for m in pattern.finditer(text or ""):
+            name = m.group(1).strip()
+            if any(w in _NOT_NAMES for w in name.split()) or name in out:
+                continue
+            out.append(name)
+    return out
+
+
+def resolve_who(given: str, text: str) -> str:
+    """'user', or '<Name> (relayed by user)' when the user's message names who decided. A name the message does not
+    contain (e.g. from git config) is never used."""
+    names = relayed_names(text)
+    if not names:
+        return "user"
+    g = (given or "").lower()
+    pick = next((n for n in names if n.lower() in g or (g and g.split()[0] in n.lower().split())), names[0])
+    return "{} (relayed by user)".format(pick)
+
+
+_DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+_MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+           "november", "december"]
+_FUTURE = re.compile(r"(?i)\b(?:will|'ll|going\s+to|next|until|till|by|before|from)\b")
+_WHEN = re.compile(
+    r"(?i)\b(?P<rel>yesterday|today|this\s+(?:morning|afternoon)|earlier\s+today|"
+    r"(?P<n>\d{1,2}|two|three|four|five|six)\s+days\s+ago|"
+    r"(?:(?P<pre>on|last|this\s+past|at)\s+(?P<day1>mon|tues|wednes|thurs|fri|satur|sun)day(?:'s)?|"
+    r"(?P<day2>mon|tues|wednes|thurs|fri|satur|sun)day's)(?:\s+(?:call|meeting|standup|stand-up|sync|review|retro|"
+    r"planning|demo|1:1))?|"
+    r"(?:on\s+)?(?P<iso>\d{4}-\d{2}-\d{2})|"
+    r"on\s+(?P<mon1>jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+(?P<d1>\d{1,2})(?:st|nd|rd|th)?|"
+    r"on\s+(?:the\s+)?(?P<d2>\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(?P<mon2>jan|feb|mar|apr|may|jun|jul|aug|sep|sept|"
+    r"oct|nov|dec)[a-z]*)\b")
+_NUM = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
+
+
+def decided_date(text: str, today: str) -> tuple:
+    """(YYYY-MM-DD, phrase) when the user dates the decision in the past ('yesterday', "on Monday's call",
+    'on Dec 3', '2026-12-01'), else ('', ''). Phrases about the future ('until Friday', 'next Monday') are ignored."""
+    import datetime as _d
+    try:
+        now = _d.date(*[int(x) for x in today[:10].split("-")])
+    except (ValueError, TypeError):
+        return "", ""
+    for m in _WHEN.finditer(text or ""):
+        before = (text or "")[max(0, m.start() - 12):m.start()]
+        if _FUTURE.search(before):
+            continue
+        g = m.groupdict()
+        rel = (g.get("rel") or "").lower()
+        day = None
+        if rel.startswith("yesterday"):
+            day = now - _d.timedelta(days=1)
+        elif rel.startswith(("today", "this morning", "this afternoon", "earlier today")):
+            day = now
+        elif g.get("n"):
+            n = _NUM.get(g["n"].lower()) or int(g["n"])
+            day = now - _d.timedelta(days=n)
+        elif g.get("day1") or g.get("day2"):
+            want = [d[:len((g.get("day1") or g.get("day2")).lower())] for d in _DAYS].index(
+                (g.get("day1") or g.get("day2")).lower())
+            back = (now.weekday() - want) % 7
+            if not back and (g.get("pre") or "").lower() in ("last", "this past"):
+                back = 7
+            day = now - _d.timedelta(days=back)
+        elif g.get("iso"):
+            try:
+                day = _d.date(*[int(x) for x in g["iso"].split("-")])
+            except ValueError:
+                day = None
+            if day and day > now:
+                day = None
+        elif g.get("mon1") or g.get("mon2"):
+            mon = [x[:3] for x in _MONTHS].index((g.get("mon1") or g.get("mon2"))[:3].lower()) + 1
+            try:
+                day = _d.date(now.year, mon, int(g.get("d1") or g.get("d2")))
+                if day > now:
+                    day = _d.date(now.year - 1, mon, day.day)
+            except ValueError:
+                day = None
+        if day:
+            return day.isoformat(), " ".join(m.group(0).split())
+    return "", ""
+
+
+_WHY_REASON = re.compile(r"(?i)\b(?:because|since|so\s+that|due\s+to|otherwise)\b\s*[,:]?\s*(.+)")
+
+
+def stated_reason(text: str) -> str:
+    """The reason clause the user gave ('..., because the CI image only ships npm.'), else ''."""
+    for s in _sentences(" ".join((text or "").split())):
+        m = _WHY_REASON.search(s)
+        if m and len(m.group(1).split()) >= 2:
+            return m.group(0).rstrip(" .") + "."
+    return ""
+
+
+def restates(why: str, statement: str) -> bool:
+    """A 'why' that only repeats the rule ('Use pnpm' because 'we use pnpm')."""
+    import difflib
+    from .ledger import keywords
+    w = re.sub(r"(?i)^\s*(?:inferred\s*:\s*)?(?:because|since|so\s+that)\s+", "", why or "").strip()
+    if not w:
+        return True
+    kw, ks = keywords(w), keywords(statement)
+    if kw and kw <= ks:
+        return True
+    a = " ".join(w.lower().split())
+    b = " ".join((statement or "").lower().split())
+    return difflib.SequenceMatcher(None, a, b).ratio() >= 0.75
