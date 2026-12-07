@@ -164,6 +164,36 @@ class CommandGuardTextTests(ProjectCase):
         self.assertTrue(enforce.violates(spec, self.root, "Bash", self.bash('git commit -m "wip"')))
 
 
+class LessonReachTests(ProjectCase):
+    """CP5b round 2, item 5: a task lesson reaches the next session through the hook for a closely related prompt."""
+
+    def setUp(self):
+        super().setUp()
+        self.lesson = ledger.add_rule(self.root, {
+            "statement": "Compile translations with `.venv/bin/pybabel compile -d src/x/locale`, not `tox -e compile`",
+            "why": "tox is not installed here", "scope": {"tasks": ["compile translations"]},
+            "source": {"who": "learned in this project", "quote": "`tox` not found; pybabel worked"}}).rule
+        self.user_rule = ledger.add_rule(self.root, {
+            "statement": "Bump the changelog when releasing", "why": "release notes come from it",
+            "scope": {"tasks": ["release"]}, "source": {"who": "user", "quote": "bump the changelog on release"}}).rule
+
+    def shown(self, prompt, sid):
+        return ctx(hook("UserPromptSubmit", {"cwd": self.root, "session_id": sid, "prompt": prompt}))
+
+    def test_related_prompt_gets_the_lesson_once(self):
+        out = self.shown("Before I start on the Dutch strings, run the translation tests so I have a baseline.", "n1")
+        self.assertIn(".venv/bin/pybabel", out)
+        self.assertEqual(self.shown("Run the translation tests again.", "n1"), "")  # once per session
+
+    def test_unrelated_or_generic_prompts_do_not(self):
+        for n, p in enumerate(["Run the tests so I have a baseline.", "Fix the date parser.",
+                               "Write a short summary of the release process."]):
+            self.assertNotIn("pybabel", self.shown(p, "u{}".format(n)), p)
+        data = ledger.load(self.root)
+        self.assertEqual(ledger.task_rules(data, "Prepare the releasing checklist."), [])  # user rules: task words only
+        self.assertEqual([r["id"] for r in ledger.task_rules(data, "Do the release.")], [self.user_rule["id"]])
+
+
 class StopCheckTests(ProjectCase):
     """CP5b round 2, item 2: no end-of-turn block on plain requests or questions about past decisions; when it
     does block, nothing-to-record means finish silently."""

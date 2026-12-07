@@ -422,9 +422,28 @@ def _match_any(patterns: list, text: str) -> bool:
     return False
 
 
+# Words too common to tie a prompt to a task's area on their own.
+_GENERIC_TASK = {"run", "runs", "running", "test", "tests", "testing", "build", "check", "checks", "fix", "make",
+                 "update", "add", "use", "start", "setup", "code", "file", "files", "project", "change", "changes"}
+
+
+def _stems(text: str) -> set:
+    return {w[:6] for w in keywords(text) if len(w) >= 5 and w not in _GENERIC_TASK}
+
+
+def _lesson_area(rule: dict, prompt: str) -> bool:
+    """A learned lesson also comes up for a closely related prompt: one that shares a specific word stem with the
+    lesson's task ("run the translation tests" ~ task "compile translations"). Deterministic; lessons only."""
+    if not (rule.get("source") or {}).get("who", "").lower().startswith("learned"):
+        return False
+    return bool(_stems(" ".join(rule["scope"]["tasks"])) & _stems(prompt))
+
+
 def task_rules(data: dict, prompt: str) -> list:
-    """Active task-scoped rules whose task keywords appear in the prompt (prefix match: migration~migrations)."""
-    return [r for r in active(data) if kind(r) == "task" and _match_any(r["scope"]["tasks"], prompt)]
+    """Active task-scoped rules whose task keywords appear in the prompt (prefix match: migration~migrations), plus
+    learned lessons whose task shares a specific word stem with the prompt."""
+    return [r for r in active(data) if kind(r) == "task"
+            and (_match_any(r["scope"]["tasks"], prompt) or _lesson_area(r, prompt))]
 
 
 def command_rules(data: dict, command: str) -> list:
