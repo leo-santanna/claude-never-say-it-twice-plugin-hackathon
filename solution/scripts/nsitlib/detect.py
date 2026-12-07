@@ -175,15 +175,36 @@ _RELAY = [
     re.compile(_NAME + r"(?:\s*\([^)]{1,40}\))?(?:,\s*[^,]{1,40},)?(?:\s+(?:from|of|on|in|at)\s+(?:the\s+|our\s+)?"
                r"[\w&/-]+(?:\s+(?:team|squad|group))?)?\s+(?:just\s+|also\s+|has\s+|had\s+)?"
                r"(?:said|says|decided|decides|wants|wanted|asked|asks|told\s+(?:us|me|the\s+team)|mentioned|insisted|"
-               r"agreed|confirmed|prefers|preferred|suggested|wrote|requested|ruled|announced|approved)\b"),
+               r"agreed|confirmed|prefers|preferred|suggested|wrote|requested|ruled|announced|approved|settled|"
+               r"chose|picked|went\s+with|switched|reversed|vetoed|signed\s+off|changed\s+(?:his|her|their)\s+mind)\b"),
     re.compile(r"(?i:\b(?:per|according\s+to))\s+" + _NAME + r"\b"),
-    re.compile(_NAME + r"'s\s+(?:call|decision|request|rule|idea|ask|orders?|preference|choice)\b"),
+    re.compile(_NAME + r"'s\s+(?:call|decision|request|rule|idea|ask|orders?|preference|choice|convention|standard|"
+               r"policy|guideline|style|approach)\b"),
+]
+# The user decided together with a named person: "Marta and I settled on ...", "me and Ken agreed".
+_JOINT_VERB = (r"(?:\s+(?:have\s+|had\s+|just\s+|also\s+|finally\s+)?(?:settled|decided|agreed|chose|picked|went\s+with|"
+               r"switched|changed|landed|aligned|moved|standardi[sz]ed|reversed))\b")
+_JOINT = [
+    re.compile(_NAME + r"\s+and\s+(?:I|me)\b" + _JOINT_VERB),
+    re.compile(r"\b(?:I|[Mm]e)\s+and\s+" + _NAME + _JOINT_VERB),
 ]
 
 
-def relayed_names(text: str) -> list:
-    """People the user names as having made a decision ("Marta said ...", "per Ken", "Ana's call"), in order."""
+def joint_names(text: str) -> list:
+    """People the user decided together with ("Marta and I settled"), in order."""
     out = []
+    for pattern in _JOINT:
+        for m in pattern.finditer(text or ""):
+            name = m.group(1).strip()
+            if not any(w in _NOT_NAMES for w in name.split()) and name not in out:
+                out.append(name)
+    return out
+
+
+def relayed_names(text: str) -> list:
+    """People the user names as having made a decision ("Marta said ...", "per Ken", "Ana's call", "Marta and I
+    settled"), in order."""
+    out = list(joint_names(text))
     for pattern in _RELAY:
         for m in pattern.finditer(text or ""):
             name = m.group(1).strip()
@@ -194,14 +215,15 @@ def relayed_names(text: str) -> list:
 
 
 def resolve_who(given: str, text: str) -> str:
-    """'user', or '<Name> (relayed by user)' when the user's message names who decided. A name the message does not
-    contain (e.g. from git config) is never used."""
+    """'user'; '<Name> and user' when the user decided together with a named person; '<Name> (relayed by user)' when
+    the user's message names someone else as deciding. A name the message does not contain (e.g. from git config) is
+    never used."""
     names = relayed_names(text)
     if not names:
         return "user"
     g = (given or "").lower()
     pick = next((n for n in names if n.lower() in g or (g and g.split()[0] in n.lower().split())), names[0])
-    return "{} (relayed by user)".format(pick)
+    return "{} and user".format(pick) if pick in joint_names(text) else "{} (relayed by user)".format(pick)
 
 
 _DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]

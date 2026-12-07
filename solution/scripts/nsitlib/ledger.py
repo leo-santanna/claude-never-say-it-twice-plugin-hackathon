@@ -32,7 +32,8 @@ class LedgerError(ValueError):
 def fill_source(fields: dict, sid: str, quote: str, info: dict) -> list:
     """Who, when and why from the user's own words (deterministic). Returns notes for the add output.
 
-    who:  '<Name> (relayed by user)' when the message names who decided, else 'user'; lessons keep 'learned ...'.
+    who:  '<Name> and user' when the user decided with a named person, '<Name> (relayed by user)' when the message
+          names someone else as deciding, else 'user'; lessons keep 'learned ...'.
           A name the conversation does not contain (git config, a guess) is never kept.
     when: source.when is when it was recorded; source.decided is the date the user gave ('yesterday').
     why:  a why that only restates the rule becomes the reason the user stated, else 'not stated'."""
@@ -43,7 +44,9 @@ def fill_source(fields: dict, sid: str, quote: str, info: dict) -> list:
     given = (src.get("who") or "").strip()
     if not given.lower().startswith("learned") and sid:
         names = detect.relayed_names(text) + [n for n in info.get("relayed") or [] if n not in text]
-        who = "user" if not names else detect.resolve_who(given, " ".join("{} said".format(n) for n in names))
+        joint = set(detect.joint_names(text)) | set(info.get("joint") or [])
+        who = "user" if not names else detect.resolve_who(given, " ".join(
+            ("{} and I decided" if n in joint else "{} said").format(n) for n in names))
         if who != given:
             notes.append("who: {} (from the user's message{})".format(
                 who, "" if who != "user" or not given or given == "user" else "; '{}' is not named there".format(given)))

@@ -236,6 +236,27 @@ class SourceFieldTests(ProjectCase):
                 for g in ("Marta", "user", "Leo Example", "")}
         self.assertEqual(whos, {"Marta (relayed by user)"})  # same input, same who
 
+    def test_who_names_a_third_party_decider_and_keeps_it_on_replacement(self):
+        # CP5b round 2, item 3
+        cases = [("Marta and I settled on UTC timestamps everywhere, because reports mix zones.", "Marta and user"),
+                 ("Snake case for every column, that's Hugo's convention.", "Hugo (relayed by user)"),
+                 ("Hugo changed his mind: from now on use camelCase for columns.", "Hugo (relayed by user)")]
+        stmts = ["Store timestamps in UTC.", "Name database columns in snake_case.", "Name database columns in camelCase."]
+        ids = []
+        for n, (text, who) in enumerate(cases):
+            self.prompt(text, sid="w{}".format(n))
+            res = self.add(statement=stmts[n], source={"who": ("user", "Leo Example", "")[n]},
+                           supersedes=ids[-1:] if n == 2 else [])  # Hugo replacing his own rule: same form
+            self.assertEqual(res.rule["source"]["who"], who, text)
+            ids.append(res.rule["id"])
+            for given in ("user", "Leo Example", "", "Hugo"):
+                self.assertEqual(detect.resolve_who(given, text), who, (text, given))
+        # a replacement from the same decision-maker gets the same form
+        self.prompt("Marta and I changed it: use local time in the UI only.", sid="w9")
+        first = [r for r in ledger.load(self.root)["rules"] if r["source"]["who"] == "Marta and user"][0]
+        r = self.add(statement="Use local time in the UI only.", supersedes=[first["id"]], source={"who": "user"}).rule
+        self.assertEqual(r["source"]["who"], "Marta and user")
+
     def test_who_kept_without_session_context(self):
         r = ledger.add_rule(self.root, sample_rule()).rule  # e.g. a person running the CLI
         self.assertEqual(r["source"]["who"], "Dana (tech lead)")

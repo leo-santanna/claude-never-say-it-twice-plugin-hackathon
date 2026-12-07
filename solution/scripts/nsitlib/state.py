@@ -63,7 +63,7 @@ def note_prompt(root: str, session: str, prompt: str, signal: bool) -> None:
             kind = "correction" if any(detect.is_correction(x) for x in detect._sentences(" ".join(clean.split()))) else ""
             day, phrase = detect.decided_date(clean, util.today())
             sess.update({"signal_at": now, "quote": quote, "sentences": sents, "nagged": False, "kind": kind,
-                         "strength": detect.signal_strength(prompt), "relayed": detect.relayed_names(clean),
+                         "strength": detect.signal_strength(prompt), "relayed": detect.relayed_names(clean), "joint": detect.joint_names(clean),
                          "decided": day, "decided_phrase": phrase})
         save(root, data)
 
@@ -120,7 +120,7 @@ def session_info(root: str, session: str) -> dict:
     if not session:
         return {}
     sess = load(root)["sessions"].get(session) or {}
-    return {k: sess.get(k) for k in ("relayed", "decided", "decided_phrase", "sentences") if sess.get(k)}
+    return {k: sess.get(k) for k in ("relayed", "joint", "decided", "decided_phrase", "sentences") if sess.get(k)}
 
 
 def take_unshown(root: str, session: str, ids: list) -> list:
