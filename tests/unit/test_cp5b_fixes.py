@@ -109,6 +109,33 @@ class ManagedBlockStaleTests(ProjectCase):
         self.assertEqual(conditions.scan_text(self.root, text, "CLAUDE.md", ctx_), [])
 
 
+class FixedLineLessonTests(ProjectCase):
+    """CP5b round 2, item 6: once the stale CLAUDE.md line is fixed, the same fact is not also kept as a lesson."""
+
+    def lesson(self, stmt):
+        return ledger.add_rule(self.root, {"statement": stmt, "why": "the old script was moved",
+                                           "source": {"who": "learned in this project", "quote": "x failed"}})
+
+    def test_lesson_not_kept_when_the_line_now_gives_the_command(self):
+        stmt = "Refresh translation catalogs with `bash scripts/i18n/refresh-catalogs.sh`, not `scripts/update-translations.sh`"
+        self.write("CLAUDE.md", "# P\n\n- Refresh translation catalogs: `scripts/update-translations.sh`\n")
+        self.assertEqual(self.lesson(stmt).status, "added")  # line still stale: the lesson is useful
+        self.write("CLAUDE.md", "# P\n\n- Refresh translation catalogs: `scripts/i18n/refresh-catalogs.sh`\n")
+        ledger.save(self.root, {"rules": [], "next_id": 1})
+        res = self.lesson("Use `scripts/i18n/refresh-catalogs.sh`, not `scripts/update-translations.sh`, to refresh catalogs")
+        self.assertEqual((res.status, res.rule["id"]), ("duplicate", "CLAUDE.md:3"))
+        p = subprocess.run([sys.executable, NSIT, "--project", self.root, "add", "--statement", stmt, "--why", "moved",
+                            "--who", "learned in this project"], capture_output=True, text=True)
+        self.assertIn("already written in CLAUDE.md:3", p.stdout)
+
+    def test_other_commands_and_user_rules_unaffected(self):
+        self.write("CLAUDE.md", "# P\n\n- Lint with `npm run lint`.\n")
+        self.assertEqual(self.lesson("Run `npm test -- --runInBand`, not `npm test`").status, "added")
+        r = ledger.add_rule(self.root, {"statement": "Always run `npm run lint` before pushing.", "why": "CI is slow",
+                                        "source": {"who": "user", "quote": "always lint before pushing"}}, also=True)
+        self.assertEqual(r.status, "added")
+
+
 class StopCheckTests(ProjectCase):
     """CP5b round 2, item 2: no end-of-turn block on plain requests or questions about past decisions; when it
     does block, nothing-to-record means finish silently."""

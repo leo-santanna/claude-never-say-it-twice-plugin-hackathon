@@ -236,14 +236,43 @@ def find_duplicate(data: dict, rule: dict):
     return None
 
 
-def written_duplicate(root: str, statement: str) -> tuple:
+_SPAN = re.compile(r"`([^`\n]+)`")
+
+
+def _cmd_key(span: str) -> tuple:
+    """`bash scripts/x.sh --y` -> ('scripts/x.sh',); `npm run lint` -> ('npm', 'run'): what identifies a command."""
+    toks = re.sub(r"^\s*(?:(?:bash|sh|zsh)\s+)?(?:\./)?", "", span).split()
+    if not toks:
+        return ()
+    return (toks[0],) if "/" in toks[0] or "." in toks[0] else tuple(toks[:2])
+
+
+def _lesson_written(statement: str, lines: list) -> tuple:
+    """A lesson 'Use `good`, not `bad`' whose working command an instruction line already gives (and that line no
+    longer names the failed one): the stale line was fixed, so the lesson would say the same thing twice."""
+    spans = _SPAN.findall(statement)
+    good = _cmd_key(spans[0]) if spans else ()
+    bad = [_cmd_key(x) for x in spans[1:]]
+    if not good:
+        return ()
+    for source, line in lines:
+        keys = [_cmd_key(x) for x in _SPAN.findall(line)]
+        if any(k[:len(good)] == good for k in keys) and not any(b and b in keys for b in bad):
+            return source, line.strip()
+    return ()
+
+
+def written_duplicate(root: str, statement: str, who: str = "") -> tuple:
     """(source, line) of a human-written instruction line that already says this, else ()."""
     from . import enforce
     target = _norm(statement)
-    for source, line in enforce.instruction_lines(root):
+    lines = enforce.instruction_lines(root)
+    for source, line in lines:
         text = enforce.norm_text(line)
         if len(text) > 12 and difflib.SequenceMatcher(None, _norm(text), target).ratio() >= DUPLICATE_RATIO:
             return source, text
+    if who.lower().startswith("learned"):
+        return _lesson_written(statement, lines)
     return ()
 
 
@@ -320,7 +349,7 @@ def add_rule(root: str, fields: dict, also: bool = False) -> AddResult:
         dup = find_duplicate(data, rule)
         if dup is not None:
             return AddResult("duplicate", dup)
-        written = written_duplicate(root, rule["statement"])
+        written = written_duplicate(root, rule["statement"], rule["source"].get("who", ""))
         if written:  # already a line in CLAUDE.md / rules files: one surface per rule (J5)
             return AddResult("duplicate", {"id": written[0], "statement": written[1]})
 
