@@ -75,14 +75,25 @@ def clip(text: str, n: int) -> str:
     return cut + "..."
 
 
-def clean_command(cmd: str) -> str:
-    """The command as a person would type it: drop output plumbing like `2>&1`, `| tail -50`, `; echo $?`."""
-    c = " ".join((cmd or "").split())
-    c = re.split(r"\s*(?:;|&&)\s*echo\b", c)[0]
+def _plumbing(c: str) -> str:
     c = re.sub(r"\s*\|\|\s*true\s*$", "", c)
     c = re.sub(r"\s*\|\s*(?:tail|head|cat|less)\b[^|;&]*$", "", c)
     c = re.sub(r"\s*\d?>&\d", "", c)
     return c.strip()
+
+
+def clean_command(cmd: str) -> str:
+    """The command as a person would type it: drop output plumbing (`2>&1`, `| tail -50`, `; echo $?`) and
+    read-only/navigation steps (`cat x; echo ---; npm test` -> `npm test`)."""
+    c = re.sub(r"\s*\d?>&\d", "", " ".join((cmd or "").split()))
+    try:
+        segs = [_plumbing(x) for x in _segs(c)]
+    except Exception:  # never let display cleanup break a hook
+        segs = []
+    core = [x for x in segs if x and not _TRIVIAL.search(x)]
+    if core:
+        return " && ".join(core)
+    return _plumbing(re.split(r"\s*(?:;|&&)\s*echo\b", c)[0])
 
 
 def related(failed: str, ok: str) -> bool:
@@ -97,8 +108,10 @@ def related(failed: str, ok: str) -> bool:
 
 def short_error(text: str, root: str) -> str:
     lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
-    pick = next((ln for ln in lines if re.search(r"(?i)error|failed|not found|missing|refused|denied|cannot|no such", ln)),
-                lines[0] if lines else "")
+    strong = r"^(?:\w*Error\b|npm ERR!|FAIL|fatal:|error:)|ECONNREFUSED|command not found|No such file|Traceback"
+    pick = next((ln for ln in lines if re.search(strong, ln)), "") or \
+        next((ln for ln in lines if re.search(r"(?i)error|failed|not found|missing|refused|denied|cannot|no such", ln)
+              and not re.search(r"console\.\w+\(|\bthrow\b|\bcatch\b", ln)), lines[0] if lines else "")
     pick = _redact.redact(pick, root)
     return pick if len(pick) <= ERR_CHARS else pick[: ERR_CHARS - 3] + "..."
 

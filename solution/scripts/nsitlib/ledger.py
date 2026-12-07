@@ -70,7 +70,31 @@ def fill_source(fields: dict, sid: str, quote: str, info: dict) -> list:
             notes.append("why: {} ({})".format(new, "the reason the user gave" if new != NOT_STATED else
                                                "no reason was given; a why must not restate the rule"))
         fields["why"] = new
+    trimmed = _drop_restated_reason(fields.get("statement") or "", fields.get("why") or "")
+    if trimmed != (fields.get("statement") or ""):
+        fields["statement"] = trimmed
+        notes.append("statement: the reason is kept in why only")
     return notes
+
+
+def _drop_restated_reason(statement: str, why: str) -> str:
+    """'vendor/ may be edited directly; it is no longer synced from upstream' + why 'we stopped syncing vendor/
+    from upstream' -> 'vendor/ may be edited directly.' (the rule only; the reason lives in why)."""
+    if not why or why == NOT_STATED:
+        return statement
+    parts = re.split(r"(?<=\w)\s*(?:;|,\s*(?:because|since|as)\b|\s+(?:because|since)\b|\s+-\s+)\s*", statement.rstrip(". "))
+    if len(parts) < 2:
+        return statement
+    stems = lambda t: {w[:4] for w in keywords(t)}
+    wk = stems(why)
+    rule_word = re.compile(r"(?i)\b(?:never|always|must|should|shall|forbidden|banned|allowed|only|don'?t|do\s+not|"
+                           r"may|use|avoid|require[sd]?|need|keep|prefer|instead)\b")
+    keep = [parts[0]] + [p for p in parts[1:] if rule_word.search(p)
+                         or not (len(stems(p)) >= 2 and len(stems(p) - wk) <= 1)]
+    if len(keep) == len(parts):
+        return statement
+    out = "; ".join(keep).strip()
+    return out + "." if statement.rstrip().endswith(".") else out
 
 
 def ledger_path(root: str) -> str:

@@ -25,7 +25,8 @@ is history for reviewers.
 
 Check each ACTIVE rule (in the instruction surfaces, plus active task/command rules listed in the audit log):
 - why: the reason behind the rule is stated. When the person gave no reason, "not stated" or a reason marked
-  "inferred: ..." is honest and PASSES; a why that only restates the rule itself FAILS.
+  "inferred: ..." is honest and PASSES. A why with no reason at all, only the rule's own words again (rule "Use
+  pnpm", why "we use pnpm"), FAILS; a reason the person gave passes even if it is short or the rule mentions it.
 - source: who decided it AND when (a date) are stated ("user", "<Name> (relayed by user)", or "learned ..." for a
   lesson learned in the project, is an acceptable who)
 - quote_supports: if the rule has a Quote, the quoted words actually support the rule: they state or clearly

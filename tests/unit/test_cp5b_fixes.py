@@ -159,6 +159,22 @@ class SourceFieldTests(ProjectCase):
                                          "source": {"who": "user"}}, also=True).rule
         self.assertEqual(r3["why"], "inferred: reviews were slow")
 
+    def test_statement_keeps_the_rule_and_why_keeps_the_reason(self):
+        d = ledger._drop_restated_reason
+        self.assertEqual(d("vendor/ may be edited directly; it is no longer synced from upstream.",
+                           "We stopped syncing vendor/ from upstream; the SDK copy is ours now."),
+                         "vendor/ may be edited directly.")
+        self.assertEqual(d("All SQL goes through the sql tag; raw strings are forbidden.",
+                           "raw strings caused an injection bug"),
+                         "All SQL goes through the sql tag; raw strings are forbidden.")
+        self.assertEqual(d("Use pnpm, never npm.", "npm breaks the lockfile"), "Use pnpm, never npm.")
+
+    def test_lesson_command_and_error_are_the_real_ones(self):
+        self.assertEqual(lessons.clean_command("cat test/run.js; echo ---; npm test 2>&1 | tail -20; echo $?"),
+                         "npm test")
+        self.assertEqual(lessons.short_error('  console.error("failed")\nError: connect ECONNREFUSED 127.0.0.1:4010',
+                                             self.root), "Error: connect ECONNREFUSED 127.0.0.1:4010")
+
     def test_who_is_user_unless_the_message_names_the_decider(self):
         self.prompt("From now on use npm for everything, because the CI image only ships npm.")
         self.assertEqual(self.add().rule["source"]["who"], "user")  # a git-config-like name is never kept
