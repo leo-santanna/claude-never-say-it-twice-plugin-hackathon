@@ -386,6 +386,39 @@ def _current_branch(root: str) -> str:
         return ""
 
 
+_SHELL_C = re.compile(r"(?:\b(?:bash|sh|zsh|dash|ksh)\s+(?:-[a-z]+\s+)*-[a-z]*c[a-z]*\s*|\beval\s+)$")
+
+
+def command_text(cmd: str, depth: int = 0) -> str:
+    """The command as the shell runs it, for command guards: quoted strings are blanked (`python3 -c "...pip
+    install..."`, `echo "never run make deploy"`, `grep 'pip install' notes.md` run no such command), except the
+    script given to `bash -c` / `sh -c` / `eval`, which is a real command and is kept (parsed the same way)."""
+    out, i, cmd = [], 0, cmd or ""
+    while i < len(cmd):
+        ch = cmd[i]
+        if ch == "\\" and i + 1 < len(cmd):
+            out.append(cmd[i:i + 2])
+            i += 2
+            continue
+        if ch in "'\"":
+            j = i + 1
+            while j < len(cmd) and cmd[j] != ch:
+                j += 2 if (cmd[j] == "\\" and ch == '"') else 1
+            inner = cmd[i + 1:j]
+            keep = depth < 3 and _SHELL_C.search("".join(out))
+            out.append(ch + (command_text(inner, depth + 1) if keep else "") + ch)
+            i = j + 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _guard_text(cmd: str, target: str) -> str:
+    """A rule that itself names quoted text is matched against the full command, any other against command_text."""
+    return cmd if any(q in (target or "") for q in "'\"") else command_text(cmd)
+
+
 def _branch_violation(root: str, cmd: str, branch: str) -> bool:
     for seg in _segments(cmd):
         s = " ".join(seg.split())
@@ -417,9 +450,10 @@ def violates(rule: dict, root: str, tool: str, tool_input: dict) -> bool:
             _adds_token(tool, tool_input, target)
     if tool != "Bash":
         return False
-    cmd = " ".join((tool_input.get("command") or "").split())
+    raw = tool_input.get("command") or ""
+    cmd = " ".join((_guard_text(raw, target) if kind in ("ban-tool", "ban-command") else raw).split())
     if kind == "ban-tool":
-        return re.search(r"(?:^|[;&|(]\s*|\$\(\s*)(?:\w+=\S*\s+)*(?:sudo\s+)?" + re.escape(target) + r"(?=\s|$)", cmd) is not None
+        return re.search(r"(?:^|[;&|('\"]\s*|\$\(\s*)(?:\w+=\S*\s+)*(?:sudo\s+)?" + re.escape(target) + r"(?=\s|$)", cmd) is not None
     if kind == "ban-command":
         return target.lower() in cmd.lower()
     if kind == "no-force-push":
@@ -434,7 +468,7 @@ def _spec_violates(spec: dict, root: str, tool: str, ti: dict) -> bool:
         if tool != "Bash":
             return False
         try:
-            return re.search(spec["command"], ti.get("command", "")) is not None
+            return re.search(spec["command"], _guard_text(ti.get("command", ""), spec["command"])) is not None
         except re.error:
             return False
     # Edit specs: file edits, plus shell writes for path specs (the rule must not be bypassed through Bash)

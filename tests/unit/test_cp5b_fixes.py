@@ -136,6 +136,34 @@ class FixedLineLessonTests(ProjectCase):
         self.assertEqual(r.status, "added")
 
 
+class CommandGuardTextTests(ProjectCase):
+    """CP5b round 2, item 7: command guards match the command that runs, not quoted text or `python -c` code."""
+
+    def bash(self, cmd):
+        return {"command": cmd}
+
+    def test_spec_and_ban_command_ignore_quoted_text_but_not_shell_c(self):
+        spec = {"kind": "spec", "tool": "Bash", "command": r"\bpip3?\s+install\b"}
+        ban = {"kind": "ban-command", "target": "make deploy"}
+        tool = {"kind": "ban-tool", "target": "npm"}
+        quiet = ["python3 -c \"import re; print(re.search(r'pip install', 'pip install hypothesis'))\"",
+                 "grep -n 'pip install' README.md", "echo \"never run make deploy or npm\"",
+                 "git commit -m 'docs: no pip install, no make deploy'"]
+        loud = ["pip install hypothesis", ".venv/bin/pip install -e .", "bash -c \"pip install x\"",
+                "sh -lc 'cd a && pip install -r r.txt'", "eval \"pip install y\""]
+        for c in quiet:
+            for r in (spec, ban, tool):
+                self.assertFalse(enforce.violates(r, self.root, "Bash", self.bash(c)), (r["kind"], c))
+        for c in loud:
+            self.assertTrue(enforce.violates(spec, self.root, "Bash", self.bash(c)), c)
+        self.assertTrue(enforce.violates(ban, self.root, "Bash", self.bash("cd x && make deploy")))
+        self.assertTrue(enforce.violates(tool, self.root, "Bash", self.bash("sh -c 'npm i'")))
+
+    def test_rule_that_names_quoted_text_still_matches_it(self):
+        spec = {"kind": "spec", "tool": "Bash", "command": r"commit -m \"wip\""}
+        self.assertTrue(enforce.violates(spec, self.root, "Bash", self.bash('git commit -m "wip"')))
+
+
 class StopCheckTests(ProjectCase):
     """CP5b round 2, item 2: no end-of-turn block on plain requests or questions about past decisions; when it
     does block, nothing-to-record means finish silently."""
