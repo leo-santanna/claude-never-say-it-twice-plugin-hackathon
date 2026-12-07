@@ -175,6 +175,27 @@ class RouteLessonTests(ProjectCase):
         self.assertIn("flake8", r["source"]["quote"])
         self.assertEqual(r["source"]["who"], "learned in this project")
 
+    def test_lesson_quote_is_evidence_not_the_request(self):
+        # CP5b round 2, item 4: the J4 sequence; the working route starts with `.venv/bin/` (not the `.` builtin)
+        state.ensure_gitignore(self.root)
+        req = "The i18n tests are all being skipped on my machine. From now on keep them running."
+        hook("UserPromptSubmit", {"cwd": self.root, "session_id": "s", "prompt": req})
+        self.post('which tox; grep -n compile tox.ini', "tox not found\n21: compile")
+        out = ctx(self.post(".venv/bin/pybabel --quiet compile --directory src/x/locale && echo OK", "OK"))
+        self.assertIn(".venv/bin/pybabel", out)
+        for given in ("", "The i18n tests are all being skipped on my machine."):
+            r = ledger.add_rule(self.root, {"statement": "Compile translations with `.venv/bin/pybabel {}`".format(
+                len(given)), "why": "tox is not installed here", "source": {
+                "who": "learned in this project", "session": "s", "quote": given}}, also=True).rule
+            self.assertIn("tox", r["source"]["quote"])
+            self.assertIn("pybabel", r["source"]["quote"])
+            self.assertNotIn("skipped", r["source"]["quote"])
+
+    def test_lesson_without_any_evidence_does_not_quote_the_request(self):
+        hook("UserPromptSubmit", {"cwd": self.root, "session_id": "s2",
+                                  "prompt": "From now on, the i18n tests must not be skipped."})
+        self.assertEqual(state.latest_quote(self.root, "s2", "x", "learned in this project")[1], "")
+
     def test_command_not_found_failure_then_other_tool(self):
         state.ensure_gitignore(self.root)
         self.post("pnpm test", "zsh: command not found: pnpm", failed=True)

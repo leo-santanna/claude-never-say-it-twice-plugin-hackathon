@@ -309,8 +309,9 @@ def add_rule(root: str, fields: dict, also: bool = False) -> AddResult:
                                         fields.get("statement", ""), src.get("who", ""))
         if not src.get("session"):
             src["session"] = sid
-        if not (src.get("quote") or "").strip():
-            src["quote"] = quote
+        learned = (src.get("who") or "").lower().startswith("learned")
+        if not (src.get("quote") or "").strip() or (learned and quote and _state.is_user_words(root, sid, src["quote"])):
+            src["quote"] = quote  # a lesson quotes its evidence, not the person's request
         fields["source"] = src
         notes = fill_source(fields, sid, quote, _state.session_info(root, sid))
         rule_id = "r{:04d}".format(int(data.get("next_id", 1)))

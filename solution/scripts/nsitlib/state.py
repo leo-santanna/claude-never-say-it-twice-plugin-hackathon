@@ -103,8 +103,8 @@ def latest_quote(root: str, session: str = "", statement: str = "", who: str = "
     sid = session if session in data["sessions"] else (session or data.get("current_session", ""))
     sess = data["sessions"].get(sid) or {}
     quote, sents = sess.get("quote", ""), sess.get("sentences") or []
-    if who.lower().startswith("learned") and sess.get("lesson_quote"):
-        return sid, sess["lesson_quote"]  # a lesson's source is the failure and the fix, not the user's message
+    if who.lower().startswith("learned"):
+        return sid, lesson_evidence(sess)  # a lesson's source is the failure and the fix, never the user's message
     if statement and len(sents) > 1:
         from .ledger import keywords
         want = keywords(statement)
@@ -113,6 +113,27 @@ def latest_quote(root: str, session: str = "", statement: str = "", who: str = "
         if want & keywords(best):
             quote = best
     return sid, quote
+
+
+def lesson_evidence(sess: dict) -> str:
+    """The evidence for a lesson: the matched failure and fix, else the latest failed command or missing tool seen
+    in the session, else '' (the person's request is not evidence)."""
+    if sess.get("lesson_quote"):
+        return sess["lesson_quote"]
+    fails, miss = sess.get("failures") or [], sess.get("missing") or []
+    if fails:
+        return "`{}` failed ({})".format(fails[-1]["cmd"][:80], fails[-1].get("err", "")[:80])
+    if miss:
+        m = miss[-1]
+        return "`{}` is not available here (`{}`: {})".format(m["tool"], m.get("probe", ""), m.get("evidence", "")[:60])
+    return ""
+
+
+def is_user_words(root: str, session: str, text: str) -> bool:
+    """The text is (part of) the person's latest flagged message in that session."""
+    sess = load(root)["sessions"].get(session) or {}
+    t = " ".join((text or "").split()).strip(" \"'")
+    return bool(t) and any(t in " ".join((x or "").split()) for x in [sess.get("quote", "")] + (sess.get("sentences") or []))
 
 
 def session_info(root: str, session: str) -> dict:

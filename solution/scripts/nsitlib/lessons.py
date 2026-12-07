@@ -175,7 +175,7 @@ _MISSING_OUT = [re.compile(x) for x in (
     r"(?im)\b([\w.+-]+)\s+(?:is\s+)?(?:not\s+(?:installed|available|found|on\s+(?:the\s+)?PATH)|missing|unavailable)\b")]
 _NOT_TOOLS = {"it", "this", "that", "file", "command", "module", "package", "script", "the", "is", "which", "type",
               "bash", "zsh", "sh", "line", "error", "echo", "hash"}
-_NO_ROUTE = re.compile(r"^\s*(?:git|mkdir|cp|mv|rm|touch|chmod|ln|cd|export|source|\.)\b")
+_NO_ROUTE = re.compile(r"^\s*(?:(?:git|mkdir|cp|mv|rm|touch|chmod|ln|cd|export|source)\b|\.\s)")  # `. env.sh`, not `.venv/bin/x`
 
 
 def probed_tools(command: str) -> list:
