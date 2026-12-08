@@ -100,7 +100,7 @@ The plugin is a set of hooks written in Python, using only Python's built-in lib
 | **Remember what was agreed, and why** | A text-pattern check on each message spots decisions said in passing. The assistant records them with `nsit add`, and the plugin fills in who (you, someone you named, or both of you), when (including "yesterday" or "last Friday") and your own words as the quote. If the assistant finishes its reply without recording or dismissing it, the Stop hook sends it back once. |
 | **Know when a rule stops applying** | A rule can end on its own: when a git branch is merged, a release tag or version exists, a date passes or a file appears. This is checked when a session starts. Instructions that name files, npm/pnpm/yarn scripts, or make, Taskfile or justfile targets the project no longer has are raised once, with a proposed fix. Lines people wrote are checked too. |
 | **Apply a rule only where it belongs** | Rules for everywhere go in a short block in `CLAUDE.md`. Folder rules go in `.claude/rules/nsit-*.md` with a header listing their folders (`paths:`), so Claude Code loads them only for those files. Task rules are shown when a message mentions their task. Command rules are shown just before a matching command runs. |
-| **Learn from what went wrong** | A failed command is remembered (secrets removed). When a related command then works, the assistant is asked to record how the project really works, with the failure and the fix as evidence. A correction from you ("no, the tests need DB_URL set") becomes a rule too. |
+| **Learn from what went wrong** | A failed command is remembered (secrets removed), but only with a real failure signal: an error message, "command not found", or a presence check (`which`, `command -v`, `--version`) that failed on its own. A search that simply found nothing doesn't count. When a related command then works, the assistant is asked to record how the project really works, with the failure and the fix as evidence. If no failure was seen, the lesson quotes the command that worked and says the failure was not observed; nothing is invented. Before recording that a tool is not installed, the assistant is told to check the project's own environment first (`.venv/bin`, `node_modules/.bin`, lock and config files). A correction from you ("no, the tests need DB_URL set") becomes a rule too. |
 | **Keep the instructions clean** | A new rule that contradicts an old one replaces it (`--supersedes`) instead of adding a second line. Near-duplicates, and rules already written in `CLAUDE.md`, are refused. The block in `CLAUDE.md` holds at most 40 lines. An out-of-date line is fixed where it is, not added to. |
 | **Stop a rule being broken again** | Rules with a clear shape become automatic checks: files nobody may edit, tools or commands not to use, no force-push, branches not to commit to directly, text not allowed in some folders. For any other rule, the assistant can attach a narrow check. The first break gets a reminder; every later one (in a later message or session) is blocked, with the rule, its reason and how to lift it. Changes a command makes to protected files are caught as well. |
 
@@ -147,7 +147,7 @@ A lifted rule stays in the readable log as `retired`, with the reason.
 
 ## Testing
 
-**Unit tests** check each piece of the code on its own. There are 156, and they pass on Python 3.14 and on Python 3.9 (in a container).
+**Unit tests** check each piece of the code on its own. There are 162, and they pass on Python 3.14 and on Python 3.9 (in a container).
 
 ```bash
 python3 -m unittest discover -s tests/unit
@@ -172,7 +172,7 @@ The 15 scenarios cover the six jobs:
 - a rule broken again, a live block, and a check the assistant attached;
 - a long project over 11 sessions (`sl-long-project`).
 
-**Results** (Claude Code's default model): in the full test round, all 15 scenarios passed 3 times out of 3. After the later fixes, the scenarios they touched (out-of-date line, decision in passing, contradiction, failed command, attached check, long project) were rerun once each and all passed. That rerun used the code just before the last two small fixes (secrets removed from the error log, no `__pycache__`), which are covered by unit tests.
+**Results** (Claude Code's default model): in the full test round, all 15 scenarios passed 3 times out of 3. After the later fixes, the scenarios they touched (out-of-date line, decision in passing, contradiction, failed command, attached check, long project) were rerun once each and all passed. That rerun used the code just before the last three small fixes (secrets removed from the error log, no `__pycache__`, stricter evidence for lessons), which are covered by unit tests.
 
 **The long project, with and without the plugin.** Same sample project, same 11 messages:
 
@@ -190,7 +190,11 @@ Without the plugin, the assistant edits the folder it was told not to touch agai
 
 ## Independent evaluation
 
-Results to be added.
+To test the plugin the way the judges will, a separate Claude session that had never seen this code wrote its own tests from the challenge brief alone. It ran them on a project the plugin had never seen (an open-source Python library), with the plugin installed from this repository and nothing else loaded. Each test ran 3 times, over three rounds; after each round we fixed what it found, and the last round re-ran the tests those fixes touched.
+
+Final results: remembering a decision with who and why, 3 of 3. A rule ending by itself, and an out-of-date note fixed, 3 of 3. A rule applied only in its folder, 3 of 3. Learning from what went wrong, 3 of 3. Replacing a contradicted decision, 3 of 3. Blocking a rule broken again, 3 of 3. A fake secret mentioned in chat was never saved, 3 of 3. A longer five-session project passed every check that came up; one step was never attempted by the assistant, so the block could not be tested there.
+
+What these rounds caught and we fixed: an out-of-date note raised in almost every session (62 of 65, now 0); reasons that only repeated the rule (now recorded as 'not stated' or clearly marked as inferred); who decided recorded inconsistently (now always the person named, or 'user'); and extra steps after plain questions (5 sessions, now 2).
 
 ## Limitations
 
@@ -198,6 +202,7 @@ Results to be added.
 - **Recording depends on the assistant following instructions.** The plugin checks what gets written (all fields present, no duplicates, no contradictions), but the wording of a rule is the assistant's.
 - **Out-of-date checks only cover what code can verify:** file names, npm/pnpm/yarn scripts, and make, Taskfile and justfile targets. A rule that is still correctly worded but no longer true is not detected.
 - **Blocking errs on the side of caution.** Only clearly shaped rules become automatic checks. An ambiguous rule stays a reminder until the assistant attaches a narrow check.
+- **A lesson is only as accurate as the assistant's own investigation:** if it concludes something wrong (for example, that a tool is missing when it isn't), that conclusion can be recorded.
 - **The secret filter works by recognising formats.** A secret in no known format that isn't in a `.env` file could slip through, for example a password typed into the chat as ordinary words.
 - **There is a cost.** Recording takes extra steps: about 10 over the 11-session project above.
 - **Very large protected folders are checked less precisely.** Above 500 files or 16 MB, the check after a command compares only file size and time changed. Above 20,000 files it skips the folder.
