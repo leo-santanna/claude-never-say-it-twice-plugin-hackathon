@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import shutil
 import sys
+
+sys.dont_write_bytecode = True  # importing nsitlib in tests leaves no __pycache__ under solution/
 import tempfile
 import unittest
 

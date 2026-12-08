@@ -469,3 +469,25 @@ class ErrorLogTests(ProjectCase):
         self.assertEqual(len(lines), hooks.ERRORS_MAX_LINES)
         self.assertTrue(lines[-1].endswith("error number {}".format(hooks.ERRORS_MAX_LINES + 24)))
         self.assertTrue(lines[0].endswith("error number 25"))
+
+
+class NoBytecodeTests(ProjectCase):
+    """The entry script turns off bytecode caching before any import: running the plugin leaves no __pycache__."""
+
+    def test_hook_run_from_a_clean_copy_writes_no_pycache(self):
+        import shutil
+        import tempfile
+        copy = tempfile.mkdtemp(prefix="nsit-copy-")
+        try:
+            scripts = os.path.join(copy, "scripts")
+            shutil.copytree(os.path.dirname(NSIT), scripts, ignore=shutil.ignore_patterns("__pycache__"))
+            env = dict(os.environ, NSIT_PROJECT_DIR=self.root)
+            env.pop("PYTHONDONTWRITEBYTECODE", None)
+            for event, payload in (("SessionStart", {}), ("UserPromptSubmit", {"prompt": "From now on use pnpm, never npm."})):
+                p = subprocess.run([sys.executable, os.path.join(scripts, "nsit.py"), "hook", event],
+                                   input=json.dumps(payload), capture_output=True, text=True, env=env, timeout=30)
+                self.assertEqual(p.returncode, 0, p.stderr)
+            found = [d for d, dirs, _ in os.walk(copy) if os.path.basename(d) == "__pycache__"]
+            self.assertEqual(found, [])
+        finally:
+            shutil.rmtree(copy, ignore_errors=True)

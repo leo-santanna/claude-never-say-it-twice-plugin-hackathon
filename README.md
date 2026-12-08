@@ -50,7 +50,7 @@ Start a new session after installing; the hooks load at session start.
 
 ## What it writes, and where
 
-Everything stays inside the project folder. The plugin writes nothing to your home folder or `~/.claude`. The one exception is Python's usual bytecode cache (`__pycache__/`) next to the plugin's own scripts. It holds compiled code, never project data.
+Everything stays inside the project folder. The plugin writes nothing outside it: not your home folder, not `~/.claude`, and not its own folder. The entry script turns off Python's bytecode cache before loading any of its code, so no `__pycache__/` is created either.
 
 | Path | What it holds | Commit it? |
 |---|---|---|
@@ -61,13 +61,13 @@ Everything stays inside the project folder. The plugin writes nothing to your ho
 | `.claude/rules/nsit-<topic>.md` | Folder-scoped rules with `paths:` frontmatter. | yes |
 | `.claude/nsit/state.json` | Per-session working state: the latest flagged prompt excerpt (redacted), recent failed commands, which rules were shown, violation counts, stale lines already raised. | no (git-ignored) |
 | `.claude/nsit/snap.json` | File fingerprints (path, size, mtime, hash) of protected folders, taken before a shell command so changes can be detected afterwards. No file contents. | no (git-ignored) |
-| `.claude/nsit/errors.log` | The type and message of any internal hook error. Hooks never break the session. | no (git-ignored) |
+| `.claude/nsit/errors.log` | The type and redacted message of any internal hook error (hooks never break the session). Only the last 200 lines are kept. | no (git-ignored) |
 | `.claude/nsit/metrics.jsonl` | Hook timings and counts. Written only when `NSIT_METRICS=1` is set (the test harness sets it). | no (git-ignored) |
 | `.claude/nsit/.gitignore` | Keeps the runtime files above out of git. | yes |
 
 When an instruction a person wrote in `CLAUDE.md` goes stale or is replaced, the plugin does not edit that line itself. It proposes the change, and Claude makes it in the open, where the person sees it.
 
-**Secrets are never written.** Every write path (ledger, audit log, managed block, rule files, specs, state) goes through one redactor before anything reaches disk. It has two layers:
+**Secrets are never written.** Every write path (ledger, audit log, managed block, rule files, specs, state, error log) goes through one redactor before anything reaches disk. It has two layers:
 
 1. Known secret shapes are replaced by `[REDACTED:<kind>]`: Anthropic/OpenAI/Stripe/GitHub/GitLab/npm/AWS/Google/Slack keys and tokens, JWTs, private-key blocks, credentials in URLs, bearer tokens, and `api_key=` / `password:` / `*_SECRET=`-style assignments.
 2. Literal values from the project's own `.env*` files (not `.example`, `.sample` or `.template`) are also masked wherever they appear, so a secret is caught even when it has no recognizable shape.
@@ -110,7 +110,7 @@ A lifted rule stays in the audit log as `retired`, with the reason.
 
 ## Testing
 
-**Unit tests:** 153 tests, standard library `unittest`, green on Python 3.14 and on Python 3.9 (in a container).
+**Unit tests:** 156 tests, standard library `unittest`, green on Python 3.14 and on Python 3.9 (in a container).
 
 ```bash
 python3 -m unittest discover -s tests/unit
