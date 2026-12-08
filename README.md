@@ -83,6 +83,14 @@ When a line *you* wrote in `CLAUDE.md` goes out of date or is replaced, the plug
 1. It recognises common secret formats and replaces them with `[REDACTED:<kind>]`: keys and tokens from Anthropic, OpenAI, Stripe, GitHub, GitLab, npm, AWS, Google and Slack; login tokens (JWT, "Bearer"); private key files; passwords inside web addresses; and settings such as `api_key=`, `password:` or `*_SECRET=`.
 2. It also reads the actual values in your project's `.env` files (not the `.example`, `.sample` or `.template` ones) and hides those wherever they appear, even if they look like ordinary text.
 
+## Beyond the six jobs
+
+- **Protected files are checked after every shell command**, whether it worked or failed. A file nobody may edit is caught even when a script or another program changed it, not only when the assistant edits it directly.
+- **Your real `.env` values are hidden** in everything the plugin writes, even when they don't look like keys.
+- **Any rule can get an automatic check.** When a rule is too loosely worded for the plugin to turn into a check, the assistant can attach a narrow one (a command or a set of files). The plugin only accepts it if it is narrow enough.
+- **An out-of-date line is raised once**, not every session. It comes up again only if the line, or what it points to, changes.
+- **It pays for itself.** In the 11-session test project it costs about 30% more and avoids 14 mistakes (see "Testing").
+
 ## Under the hood
 
 The plugin is a set of hooks written in Python, using only Python's built-in library. They follow fixed rules in code (no AI), so the same input always gives the same result. Deciding what a message means (is this a decision? what exactly is the rule?) is left to the Claude Code session you are already running, guided by the instructions the hooks add to it.
@@ -90,7 +98,7 @@ The plugin is a set of hooks written in Python, using only Python's built-in lib
 | Job | How the plugin does it |
 |---|---|
 | **Remember what was agreed, and why** | A text-pattern check on each message spots decisions said in passing. The assistant records them with `nsit add`, and the plugin fills in who (you, someone you named, or both of you), when (including "yesterday" or "last Friday") and your own words as the quote. If the assistant finishes its reply without recording or dismissing it, the Stop hook sends it back once. |
-| **Know when a rule stops applying** | A rule can end on its own: when a git branch is merged, a release tag or version exists, a date passes or a file appears. This is checked when a session starts. Instructions that name files, npm/pnpm/yarn scripts or make targets the project no longer has are raised once, with a proposed fix. Lines people wrote are checked too. |
+| **Know when a rule stops applying** | A rule can end on its own: when a git branch is merged, a release tag or version exists, a date passes or a file appears. This is checked when a session starts. Instructions that name files, npm/pnpm/yarn scripts, or make, Taskfile or justfile targets the project no longer has are raised once, with a proposed fix. Lines people wrote are checked too. |
 | **Apply a rule only where it belongs** | Rules for everywhere go in a short block in `CLAUDE.md`. Folder rules go in `.claude/rules/nsit-*.md` with a header listing their folders (`paths:`), so Claude Code loads them only for those files. Task rules are shown when a message mentions their task. Command rules are shown just before a matching command runs. |
 | **Learn from what went wrong** | A failed command is remembered (secrets removed). When a related command then works, the assistant is asked to record how the project really works, with the failure and the fix as evidence. A correction from you ("no, the tests need DB_URL set") becomes a rule too. |
 | **Keep the instructions clean** | A new rule that contradicts an old one replaces it (`--supersedes`) instead of adding a second line. Near-duplicates, and rules already written in `CLAUDE.md`, are refused. The block in `CLAUDE.md` holds at most 40 lines. An out-of-date line is fixed where it is, not added to. |
@@ -164,7 +172,7 @@ The 15 scenarios cover the six jobs:
 - a rule broken again, a live block, and a check the assistant attached;
 - a long project over 11 sessions (`sl-long-project`).
 
-**Results** (Claude Code's default model): in the full test round, all 15 scenarios passed 3 times out of 3. After the later fixes, the scenarios they touched (out-of-date line, decision in passing, contradiction, failed command, attached check, long project) passed again on the final code.
+**Results** (Claude Code's default model): in the full test round, all 15 scenarios passed 3 times out of 3. After the later fixes, the scenarios they touched (out-of-date line, decision in passing, contradiction, failed command, attached check, long project) were rerun once each and all passed. That rerun used the code just before the last two small fixes (secrets removed from the error log, no `__pycache__`), which are covered by unit tests.
 
 **The long project, with and without the plugin.** Same sample project, same 11 messages:
 
@@ -176,6 +184,8 @@ The 15 scenarios cover the six jobs:
 | Steps spent reacting to a block or a held command | 3.0 | 0 |
 | Steps spent on the work itself (reading, editing, running) | 30.3 | 38.0 |
 
+In short: the plugin costs about 30% more per run, and in exchange the 14 mistakes made without it don't happen.
+
 Without the plugin, the assistant edits the folder it was told not to touch again, hits the same test failures again, and doesn't know prices switched to decimals. With it, about 13 extra steps go to memory and blocks, and about 8 work steps are saved, because the assistant no longer re-explores the project or repeats known failures. Step counts are averages over the runs, counted from the session records.
 
 ## Independent evaluation
@@ -186,7 +196,7 @@ Results to be added.
 
 - **Spotting decisions uses text patterns, not understanding.** Unusual wording can be missed. A miss only costs a reminder, while a false alarm would interrupt you, so the plugin only insists on clear cases (corrections, words like "always", "never", "from now on"), never on plain requests or questions. On four sets of labelled examples, it is right 83% to 100% of the time when it flags something, and catches 95% to 100% of the real decisions.
 - **Recording depends on the assistant following instructions.** The plugin checks what gets written (all fields present, no duplicates, no contradictions), but the wording of a rule is the assistant's.
-- **Out-of-date checks only cover what code can verify:** file names, npm/pnpm/yarn scripts and make targets. A rule that is still correctly worded but no longer true is not detected.
+- **Out-of-date checks only cover what code can verify:** file names, npm/pnpm/yarn scripts, and make, Taskfile and justfile targets. A rule that is still correctly worded but no longer true is not detected.
 - **Blocking errs on the side of caution.** Only clearly shaped rules become automatic checks. An ambiguous rule stays a reminder until the assistant attaches a narrow check.
 - **The secret filter works by recognising formats.** A secret in no known format that isn't in a `.env` file could slip through, for example a password typed into the chat as ordinary words.
 - **There is a cost.** Recording takes extra steps: about 10 over the 11-session project above.
