@@ -431,3 +431,41 @@ class PackagingTests(ProjectCase):
             desc = json.load(fh)["plugins"][0]["description"]
         self.assertNotIn("My entry", desc)
         self.assertIn("memory", desc.lower())
+
+
+class ErrorLogTests(ProjectCase):
+    """A hook error message can quote input: errors.log must hold it redacted, and stay small."""
+
+    def _fail_with(self, message):
+        import io
+        from nsitlib import hooks
+
+        def boom(payload, root):
+            raise ValueError(message)
+
+        saved = hooks.HANDLERS["Stop"]
+        hooks.HANDLERS["Stop"] = boom
+        try:
+            self.assertEqual(hooks.run("Stop", stdin=io.StringIO("{}"), stdout=io.StringIO()), 0)
+        finally:
+            hooks.HANDLERS["Stop"] = saved
+
+    def test_canary_key_in_a_hook_error_never_reaches_the_file(self):
+        from helpers import CANARY_ANTHROPIC, CANARY_ENV_VALUE
+        with open(os.path.join(self.root, ".env"), "w", encoding="utf-8") as fh:
+            fh.write("DB_PASS={}\n".format(CANARY_ENV_VALUE))
+        self._fail_with("bad input: key {} and {}".format(CANARY_ANTHROPIC, CANARY_ENV_VALUE))
+        text = util.read_text(util.nsit_path(self.root, "errors.log"))
+        self.assertIn("ValueError", text)
+        self.assertIn("REDACTED", text)
+        self.assertNotIn(CANARY_ANTHROPIC, text)
+        self.assertNotIn(CANARY_ENV_VALUE, text)
+
+    def test_error_log_keeps_only_the_last_lines(self):
+        from nsitlib import hooks
+        for i in range(hooks.ERRORS_MAX_LINES + 25):
+            self._fail_with("error number {}".format(i))
+        lines = util.read_text(util.nsit_path(self.root, "errors.log")).splitlines()
+        self.assertEqual(len(lines), hooks.ERRORS_MAX_LINES)
+        self.assertTrue(lines[-1].endswith("error number {}".format(hooks.ERRORS_MAX_LINES + 24)))
+        self.assertTrue(lines[0].endswith("error number 25"))

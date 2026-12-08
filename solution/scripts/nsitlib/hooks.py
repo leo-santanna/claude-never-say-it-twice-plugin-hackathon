@@ -409,12 +409,24 @@ def _metrics(root: str, event: str, ms: float, out: dict, session: str = "") -> 
         pass
 
 
+ERRORS_LOG = "errors.log"
+ERRORS_MAX_LINES = 200
+
+
 def _log_error(root: str, event: str, exc: BaseException) -> None:
+    """Keep the last ERRORS_MAX_LINES hook errors. The message passes through the redactor (it may quote input)."""
     try:
-        os.makedirs(util.nsit_path(root), exist_ok=True)
-        with open(util.nsit_path(root, "errors.log"), "a", encoding="utf-8") as fh:
-            fh.write("{} {} {}: {}\n".format(util.now_iso(), event, type(exc).__name__, exc))
-    except OSError:
+        from . import redact as _redact
+        msg = " ".join(str(exc).split())[:500]
+        try:
+            msg = _redact.redact(msg, root)
+        except Exception:  # never keep an unredacted message
+            msg = "(message withheld: redaction failed)"
+        line = "{} {} {}: {}".format(util.now_iso(), event, type(exc).__name__, msg)
+        path = util.nsit_path(root, ERRORS_LOG)
+        lines = util.read_text(path).splitlines() if os.path.exists(path) else []
+        util.atomic_write(path, "\n".join((lines + [line])[-ERRORS_MAX_LINES:]) + "\n")
+    except Exception:
         pass
 
 
