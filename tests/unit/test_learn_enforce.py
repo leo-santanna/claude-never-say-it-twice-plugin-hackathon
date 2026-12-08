@@ -52,7 +52,7 @@ class LearnTests(ProjectCase):
         self.assertEqual(hook("PostToolUse", {"cwd": self.root, "session_id": "s", "tool_name": "Bash",
                                               "tool_input": {"command": "./scripts/test.sh"}}), {})
 
-    def test_hidden_exit_status_counts_as_failure(self):
+    def test_output_of_a_command_that_worked_is_never_a_failure(self):
         self.assertTrue(lessons.looks_failed("Error: connect ECONNREFUSED 127.0.0.1:4010\nEXIT=1"))
         self.assertTrue(lessons.looks_failed("> node test/run.js\nnpm ERR! Test failed."))
         self.assertFalse(lessons.looks_failed("3 tests passed\nEXIT=0"))
@@ -63,7 +63,9 @@ class LearnTests(ProjectCase):
         out = hook("PostToolUse", {"cwd": self.root, "session_id": "h", "tool_name": "Bash",
                                    "tool_input": {"command": "sh scripts/test.sh"},
                                    "tool_response": {"stdout": "3 tests passed", "stderr": ""}})
-        self.assertIn("ECONNREFUSED", hso(out).get("additionalContext", ""))
+        # the command exited 0 (its status was hidden by `echo`): whatever it printed, it is not a failure
+        self.assertEqual(out, {})
+        self.assertEqual((state.load(self.root)["sessions"].get("h") or {}).get("failures") or [], [])
 
     def test_compound_command_with_a_read_first_is_not_trivial(self):
         self.assertFalse(lessons._trivial("cat package.json && ls -la && npm test 2>&1 | tail -60"))

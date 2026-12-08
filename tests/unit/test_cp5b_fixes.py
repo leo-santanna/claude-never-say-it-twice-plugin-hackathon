@@ -266,7 +266,7 @@ class RouteLessonTests(ProjectCase):
         state.ensure_gitignore(self.root)
         req = "The i18n tests are all being skipped on my machine. From now on keep them running."
         hook("UserPromptSubmit", {"cwd": self.root, "session_id": "s", "prompt": req})
-        self.post('which tox; grep -n compile tox.ini', "tox not found\n21: compile")
+        self.post("which tox", "tox not found", failed=True)
         out = ctx(self.post(".venv/bin/pybabel --quiet compile --directory src/x/locale && echo OK", "OK"))
         self.assertIn(".venv/bin/pybabel", out)
         for given in ("", "The i18n tests are all being skipped on my machine."):
@@ -620,3 +620,40 @@ class FolderRulesBeforeShellTests(ProjectCase):
         with open(os.path.join(self.root, ".claude", "rules", "big.md"), "w", encoding="utf-8") as fh:
             fh.write('---\npaths: ["src/**"]\n---\n' + "\n".join("- rule line number {} about src".format(i) for i in range(400)))
         self.assertLessEqual(util.approx_tokens(self.bash("cat src/routes/v1.js")), hooks.EVENT_TOKENS + 20)
+
+
+class NoFalseFailureTests(ProjectCase):
+    """A command that worked is never a failure, whatever it prints; the plugin's own commands are never failures."""
+
+    def run_ok(self, cmd, out, sid="s"):
+        return hook("PostToolUse", {"cwd": self.root, "session_id": sid, "tool_name": "Bash",
+                                    "tool_input": {"command": cmd}, "tool_response": {"stdout": out, "stderr": ""}})
+
+    def sess(self, sid="s"):
+        return state.load(self.root)["sessions"].get(sid) or {}
+
+    def test_cat_of_a_file_with_error_words_is_not_a_failure(self):
+        state.ensure_gitignore(self.root)
+        src = ('sock.on("error", () => {\n  console.error("Error: connect ECONNREFUSED 127.0.0.1:4010");\n'
+               '  process.exit(1);\n});\nconsole.log("FAIL", name);\n// 3 tests failed last time: npm ERR! Test failed.\n'
+               "ruff is not installed on CI\n")
+        self.assertEqual(self.run_ok("git ls-files && cat package.json && cat test/run.js", src), {})
+        self.assertEqual(self.run_ok("grep -rn ruff docs/ && npm run build", src), {})
+        self.assertEqual(self.sess().get("failures") or [], [])
+        self.assertEqual(self.sess().get("missing") or [], [])
+        # so the next working command is not taken for a fix of a "failure"
+        self.assertEqual(self.run_ok("git rm -q src/routes/v1.js && sed -i '' '/v1/d' src/server.js", ""), {})
+
+    def test_plugin_commands_are_never_stored_as_failures(self):
+        state.ensure_gitignore(self.root)
+        out = ("nsit: saved r0001: Run `sh scripts/test.sh`, not `npm test`. Why: npm test failed with ECONNREFUSED. "
+               "Source: learned from a failed command, 2026-12-08 [r0001]")
+        add = 'python3 "/x/solution/scripts/nsit.py" add --statement "Run `sh scripts/test.sh`" --why "npm test failed"'
+        self.assertEqual(self.run_ok(add, out), {})
+        hook("PostToolUseFailure", {"cwd": self.root, "session_id": "s", "tool_name": "Bash",
+                                    "tool_input": {"command": 'python3 "/x/scripts/nsit.py" list --bogus'},
+                                    "error": "Exit code 2\nnsit: error: unrecognized arguments: --bogus"})
+        self.assertEqual(self.sess().get("failures") or [], [])
+        self.assertEqual(self.sess().get("worked") or [], [])
+        self.assertTrue(lessons.own_command('$NSIT skip'))
+        self.assertFalse(lessons.own_command("npm test"))

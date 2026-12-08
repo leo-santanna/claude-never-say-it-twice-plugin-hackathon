@@ -319,10 +319,10 @@ def post_tool_use(payload: dict, root: str) -> dict:
     output = resp if isinstance(resp, str) else "\n".join(
         str((resp or {}).get(k) or "") for k in ("stdout", "stderr", "output", "error"))
     session = payload.get("session_id") or ""
+    # A command that worked is never a failure, whatever it prints (a file it showed, a search hit, a log line).
+    # Only a pure presence probe (`command -v X || echo missing`, `which X; echo $?`) can show a tool is absent.
     missing = lessons.note_missing(root, session, command, output, failed=False)
-    if missing or lessons.looks_failed(output):  # exit status hidden by `; echo $?` or `|| true`
-        if lessons.looks_failed(output):
-            lessons.note_failure(root, session, command, output)
+    if missing:
         return _missing_notice(missing)
     if not os.path.exists(util.nsit_path(root, "state.json")):
         return {}

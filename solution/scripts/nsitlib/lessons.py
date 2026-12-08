@@ -44,9 +44,18 @@ def _core(cmd: str) -> str:
     return " ".join(x for x in _segs(cmd) if not _TRIVIAL.search(x))
 
 
+_OWN = re.compile(r"nsit\.py\b|\$NSIT\b|(?:^|[;&|(]\s*)nsit\s+(?:add|skip|list|retire|edit|enforce|render|redact|hook)\b")
+
+
+def own_command(cmd: str) -> bool:
+    """The plugin's own CLI (nsit add/skip/list/...): never a failure, a lesson or a route."""
+    return bool(_OWN.search(cmd or ""))
+
+
 def _trivial(cmd: str) -> bool:
-    """Only read-only/navigation segments (`cat x && ls`); `cat package.json && npm test` is not trivial."""
-    return bool(_segs(cmd)) and not _core(cmd)
+    """Only read-only/navigation segments (`cat x && ls`); `cat package.json && npm test` is not trivial.
+    The plugin's own commands count as trivial: they are never failures, lessons or routes."""
+    return own_command(cmd) or (bool(_segs(cmd)) and not _core(cmd))
 
 
 def _words(cmd: str) -> set:
@@ -214,6 +223,8 @@ def missing_tools(command: str, output: str, failed: bool) -> list:
     (`command -v X`, `which X`, `X --version`) that failed or printed nothing for X."""
     command, output = command or "", output or ""
     found = []
+    if not failed and not _pure_probe(command):
+        return []  # a command that worked proves nothing missing by what it prints (a file it showed, a search hit)
     for m in (m for p in _MISSING_OUT for m in p.finditer(output[-4000:])):
         t = m.group(1)
         if t and t.lower() not in _NOT_TOOLS and re.search(r"(?<![\w.-])" + re.escape(t) + r"(?![\w-])", command):
@@ -231,7 +242,7 @@ def missing_tools(command: str, output: str, failed: bool) -> list:
 
 _PROBE_SEG = re.compile(r"^\s*(?:(?:command\s+-v|which|type(?:\s+-[ptP])?|hash|whereis)\s+\S|(?:ls|test\s+-[ex]|\[\s+-[ex])\s+"
                         r"(?:-\w+\s+)?(?:\./)?(?:node_modules/\.bin|\.?venv/bin|vendor/bin)/[\w.+-]+|[A-Za-z][\w.+-]*\s+(?:--version|-V|version)\b)")
-_PROBE_GLUE = re.compile(r"^\s*(?:cd\b|echo\s+[\"']?\$\?|true\b|:\s*$|$)")
+_PROBE_GLUE = re.compile(r"^\s*(?:cd\b|echo\b|printf\b|true\b|:\s*$|$)")
 
 
 def _pure_probe(command: str) -> bool:
@@ -263,7 +274,7 @@ def note_success(root: str, session: str, command: str) -> None:
 
 def note_missing(root: str, session: str, command: str, output: str, failed: bool) -> list:
     """Remember tools found missing in this session (with the evidence). Returns the newly noted ones."""
-    tools = missing_tools(command, output, failed)
+    tools = [] if own_command(command) else missing_tools(command, output, failed)
     if not tools:
         return []
     with util.locked(root):
