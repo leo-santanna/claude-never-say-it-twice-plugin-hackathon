@@ -103,6 +103,45 @@ def merge_block(existing: str, block: str) -> str:
     return existing.rstrip("\n") + "\n\n" + block
 
 
+def _frontmatter_paths(text: str) -> tuple:
+    """(paths, body) of a .claude/rules file: `paths: [..]`, `paths: a, b` or a YAML list under `paths:`."""
+    m = re.match(r"\A---\s*\n(.*?)\n---\s*\n?", text or "", re.S)
+    if not m:
+        return [], text or ""
+    head, body, paths = m.group(1), (text or "")[m.end():], []
+    lines = head.splitlines()
+    for i, ln in enumerate(lines):
+        mm = re.match(r"^paths:\s*(.*)$", ln.strip())
+        if not mm:
+            continue
+        val = mm.group(1).strip()
+        if val.startswith("["):
+            try:
+                paths = [str(x) for x in json.loads(val)]
+            except ValueError:
+                paths = [x.strip().strip("'\"") for x in val.strip("[]").split(",") if x.strip()]
+        elif val:
+            paths = [x.strip().strip("'\"") for x in val.split(",") if x.strip()]
+        else:
+            for nxt in lines[i + 1:]:
+                item = re.match(r"^\s*-\s*(.+)$", nxt)
+                if not item:
+                    break
+                paths.append(item.group(1).strip().strip("'\""))
+        break
+    return [p for p in paths if p], body
+
+
+def folder_rules(root: str) -> list:
+    """[(file name, path globs, body)] for every .claude/rules/*.md with `paths:` (human-written ones included)."""
+    out = []
+    for path in sorted(glob.glob(os.path.join(root, RULES_DIR, "*.md"))):
+        paths, body = _frontmatter_paths(util.read_text(path))
+        if paths and body.strip():
+            out.append((os.path.basename(path), paths, body.strip()))
+    return out
+
+
 def scope_slug(paths: list) -> str:
     raw = "-".join(paths)
     slug = re.sub(r"[^A-Za-z0-9]+", "-", raw.replace("**", "").replace("*", "")).strip("-").lower()

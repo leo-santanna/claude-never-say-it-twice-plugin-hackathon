@@ -567,3 +567,56 @@ class LessonEvidenceTests(ProjectCase):
         self.assertIn(".venv/bin", route)
         stop = hook("Stop", {"cwd": self.root, "session_id": "s"})
         self.assertIn("check the project's own environment first", stop.get("reason", ""))
+
+
+class FolderRulesBeforeShellTests(ProjectCase):
+    """Folder rules (.claude/rules with paths:) come up before a shell command that touches files in that folder."""
+
+    RULE = "- Keep the /v1 routes; do not remove them. Why: older phones still use them. Source: Priya (relayed by user)"
+
+    def setUp(self):
+        super().setUp()
+        for rel in ("src/routes/v1.js", "src/routes/v2.js", "src/server.js", "test/run.js"):
+            os.makedirs(os.path.join(self.root, os.path.dirname(rel)), exist_ok=True)
+            open(os.path.join(self.root, rel), "w").close()
+        os.makedirs(os.path.join(self.root, ".claude", "rules"))
+        with open(os.path.join(self.root, ".claude", "rules", "nsit-src-routes.md"), "w", encoding="utf-8") as fh:
+            fh.write('---\npaths: ["src/routes/**"]\n---\n# Rules for src/routes/**\n\n' + self.RULE + "\n")
+
+    def bash(self, cmd, sid="s"):
+        return ctx(hook("PreToolUse", {"cwd": self.root, "session_id": sid, "tool_name": "Bash",
+                                       "tool_input": {"command": cmd}, "tool_use_id": "t-" + cmd[:8]}))
+
+    def test_glob_over_the_folder_shows_the_rule(self):
+        out = self.bash("cat src/*.js src/routes/*.js test/run.js")
+        self.assertIn("Keep the /v1 routes", out)
+        self.assertIn("nsit-src-routes.md", out)
+
+    def test_deleting_a_file_in_the_folder_shows_the_rule(self):
+        self.assertIn("Keep the /v1 routes", self.bash("git rm -q src/routes/v1.js && sed -i '' '/v1/d' src/server.js"))
+
+    def test_cd_into_the_folder_and_listing_it_count(self):
+        self.assertIn("Keep the /v1 routes", self.bash("cd src/routes && head -5 v1.js"))
+        self.assertIn("Keep the /v1 routes", self.bash("ls src/routes", sid="t"))
+
+    def test_path_outside_the_folder_does_not_show_it(self):
+        for cmd in ("cat src/server.js", "sed -i '' 's/a/b/' src/server.js", "ls src", "npm test", "cat README.md"):
+            self.assertNotIn("Keep the /v1 routes", self.bash(cmd), cmd)
+
+    def test_once_per_rule_per_session(self):
+        self.assertIn("Keep the /v1 routes", self.bash("cat src/routes/v1.js"))
+        self.assertNotIn("Keep the /v1 routes", self.bash("rm src/routes/v1.js"))
+        self.assertIn("Keep the /v1 routes", self.bash("rm src/routes/v1.js", sid="other"))
+
+    def test_human_written_rule_file_with_a_yaml_list(self):
+        with open(os.path.join(self.root, ".claude", "rules", "tests.md"), "w", encoding="utf-8") as fh:
+            fh.write('---\npaths:\n  - "test/**"\n  - "spec/**"\n---\nTests never call the real payments API.\n')
+        out = self.bash("cat test/run.js")
+        self.assertIn("never call the real payments API", out)
+        self.assertNotIn("Keep the /v1 routes", out)
+
+    def test_injection_stays_within_the_cap(self):
+        from nsitlib import hooks
+        with open(os.path.join(self.root, ".claude", "rules", "big.md"), "w", encoding="utf-8") as fh:
+            fh.write('---\npaths: ["src/**"]\n---\n' + "\n".join("- rule line number {} about src".format(i) for i in range(400)))
+        self.assertLessEqual(util.approx_tokens(self.bash("cat src/routes/v1.js")), hooks.EVENT_TOKENS + 20)

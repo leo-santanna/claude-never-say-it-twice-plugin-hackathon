@@ -222,6 +222,29 @@ def _missing_requirement(rule: dict, command: str) -> bool:
     return any(norm(r).rstrip(".") not in cmd for r in reqs)
 
 
+def _folder_rules_for_command(payload: dict, root: str, command: str, out: dict) -> dict:
+    """J3: Claude Code loads a folder's .claude/rules file when its Read/Edit tools touch a matching file, but not
+    when a shell command does. Show the same rules before a shell command that touches files in that folder, once per
+    rule file per session."""
+    from . import enforce, render, state
+    files = render.folder_rules(root)
+    if not files:
+        return out
+    touched = enforce.touched_paths(command, root)
+    hits = [(name, body) for name, globs, body in files
+            if any(enforce.glob_match(rel, g) for rel in touched for g in globs)]
+    if not hits:
+        return out
+    fresh = set(state.take_unshown(root, payload.get("session_id") or "", ["rules:" + n for n, _ in hits]))
+    shown = [(n, b) for n, b in hits if "rules:" + n in fresh]
+    if not shown:
+        return out
+    text = "never-say-it-twice: this command touches files with folder rules (as Claude Code loads them on Read/Edit):\n" + \
+        "\n".join("[.claude/rules/{}]\n{}".format(n, b) for n, b in shown)
+    prior = (out.get("hookSpecificOutput") or {}).get("additionalContext", "")
+    return _emit("PreToolUse", (prior + "\n\n" + text).strip(), EVENT_TOKENS)
+
+
 def pre_tool_use(payload: dict, root: str) -> dict:
     """J6 enforcement for edits and shell commands; J3 moment rules before a matching shell command."""
     from . import ledger, render, state
@@ -236,9 +259,12 @@ def pre_tool_use(payload: dict, root: str) -> dict:
         ti = payload.get("tool_input") or {}
         guard.before(root, payload.get("tool_use_id") or "", rules,
                      caught=any(enforce.violates(r, root, "Bash", ti) for r in rules))
-    if payload.get("tool_name") != "Bash" or not has_ledger:
+    if payload.get("tool_name") != "Bash":
         return out
     command = (payload.get("tool_input") or {}).get("command", "")
+    out = _folder_rules_for_command(payload, root, command, out)
+    if not has_ledger:
+        return out
     hits = ledger.command_rules(data, command)
     fresh = state.take_unshown(root, payload.get("session_id") or "", [r["id"] for r in hits])
     if not fresh:

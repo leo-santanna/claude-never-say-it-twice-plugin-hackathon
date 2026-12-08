@@ -356,6 +356,66 @@ def _segment_writes(seg: str, root: str, hit) -> bool:
     return False
 
 
+_GLOBCH = re.compile(r"[*?\[]")
+MAX_TOUCHED = 200
+
+
+def touched_paths(cmd: str, root: str) -> list:
+    """Project files a shell command reads or writes (cat/head/less/rm/git rm/mv/cp/sed/grep args, redirects), as
+    project-relative paths. Globs are expanded inside the project and a directory stands for its entries, so
+    `cat src/routes/*.js` and `ls src/routes` both touch src/routes/v1.js. A leading `cd dir` is followed. Paths
+    outside the project are ignored. Deterministic: tokenising and the file system only."""
+    import glob as _glob
+    import shlex
+    out, cwd = [], ""
+
+    def add(rel: str) -> None:
+        if rel and not rel.startswith("..") and rel not in out and len(out) < MAX_TOUCHED:
+            out.append(rel)
+
+    def entries(rel: str) -> list:
+        full = os.path.join(root, rel)
+        try:
+            return [os.path.join(rel, n) for n in sorted(os.listdir(full))[:MAX_TOUCHED]] if os.path.isdir(full) else []
+        except OSError:
+            return []
+
+    for seg in _segments(cmd or ""):
+        try:
+            words = shlex.split(seg, comments=False)
+        except ValueError:
+            words = seg.split()
+        while words and re.match(r"^\w+=", words[0]):
+            words = words[1:]
+        if not words:
+            continue
+        if words[0] == "cd" and len(words) > 1:
+            cwd = os.path.normpath(os.path.join(cwd, words[1])) if not os.path.isabs(words[1]) else _rel(root, words[1])
+            continue
+        for w in words[1:]:
+            w = w.lstrip("<>").lstrip("0123456789").lstrip(">") if re.match(r"^\d*[<>]", w) else w
+            if w.startswith("of="):
+                w = w[3:]
+            if not w or w.startswith("-") or ("/" not in w and "." not in w and not _GLOBCH.search(w)
+                                               and not os.path.exists(os.path.join(root, cwd, w))):
+                continue
+            rel = _rel(root, os.path.join(cwd, w) if not os.path.isabs(w) else w)
+            if rel.startswith("..") or rel == ".":
+                continue
+            if _GLOBCH.search(w):
+                hits = sorted(_glob.glob(os.path.join(root, rel), recursive=True))[:MAX_TOUCHED]
+                rels = [_rel(root, h) for h in hits]
+                for r in rels or ([os.path.dirname(rel) + "/_"] if os.path.dirname(rel) else []):
+                    add(r)
+                    for e in entries(r):
+                        add(e)
+                continue
+            add(rel)
+            for e in entries(rel):
+                add(e)
+    return out
+
+
 def _edit_path(tool_input: dict) -> str:
     return tool_input.get("file_path") or tool_input.get("notebook_path") or ""
 
