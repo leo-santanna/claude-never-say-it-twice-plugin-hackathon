@@ -1,0 +1,23 @@
+# Freeze check (s4 live) and demo project rehearsal
+
+**Their words:**
+[pasted: two requests, about 12 lines. (1) Before the freeze is final: confirm the failed-command input still falls back to the old field when `error` is absent (add a unit test if not), and run s4-failed-command once live on the default model with the usual caps (~$0.20), reporting whether the hook saw the failure text, whether the lesson was kept with real evidence and whether it was used first in the next session; if it fails, stop and report; if it passes, b1de8df is the code freeze. (2) CP7 part 3: read the video script's "Demo project" and "Scenes" sections, create a tiny Node shop API demo project outside the workspace (with /v1 and /v2 routes, vendor/, `npm test` failing while `sh scripts/test.sh` works, a CLAUDE.md saying "never edit vendor/", a git repo on main, a .env with a fake key), rehearse each scene once with claude -p and the plugin (default model, usual caps, one at a time, resetting between scenes, estimate first, stop over $3), report per scene, keep a pristine copy, don't commit the demo project, then stop.]
+
+**What I did:**
+- Fallback: the existing test `test_learn_enforce.py:36` already sends a failure with only `tool_response` (no `error` field) and checks that the error text reaches the lesson prompt. It passes, so I added no new test.
+- I ran s4 live once on the default model: PASS, $0.17. The hook saw the failure text ("Error: connect ECONNREFUSED 127.0.0.1:4010 ...") through the failure event. The lesson was kept with the real error as its quote. The next session ran `sh scripts/test.sh` first. The code freeze stays at b1de8df.
+- I noticed in the s4 state that the plugin's own `nsit add` command was stored as a "failed command", because its output contains the word "failed". It caused no harm there. I reported it and did not change any code.
+- I built the demo project `~/Developer/Proxify/nsit-demo` ([removed] path outside this repo): a tiny dependency-free Node shop API with /v1 and /v2 routes, vendor/money.js, `npm test` failing with ECONNREFUSED while `sh scripts/test.sh` passes, a CLAUDE.md with "Never edit vendor/", a git repo on main with a neutral demo author, and a git-ignored .env with a random fake test key. I kept a pristine copy in `nsit-demo-pristine` next to it.
+- After the first rehearsal I removed a hint I had put in the demo's v1 comment and README ("still used by older mobile apps"). It let Claude keep /v1 without the plugin.
+- I rehearsed each scene with claude -p and the plugin (default model, capped, reset from pristine before each), using a small driver script in my scratchpad that reuses the harness's session runner:
+  - Remembered (2 runs): the rule was kept every time with who "Priya (relayed by user)", the reason, the end condition "tag mobile-v2" and the quote, as a folder rule for src/routes/. The new-session cleanup kept /v1 in run 1, but cited the hint, not Priya. In run 2 it deleted /v1. The session record shows why: Claude read and deleted the files only through shell commands. Folder rules load only through the Read/Edit tools, and the plugin does not show folder rules before shell commands. Not reliable for the video.
+  - Rule ends by itself: worked first time. The tag expired the rule, the folder rule file was removed, and Claude removed /v1 saying the hold was over.
+  - Learns from a mistake: worked first time. The lesson was kept with the ECONNREFUSED error as evidence, and the new session's first test command was the working one.
+  - Stops a repeat: with a plain request, Claude refused to edit vendor/ on its own both times, so no block was shown. With the user insisting both times (a variant I rehearsed once), the first edit was allowed with a reminder and the second, via sed in a new session, was blocked with the rule and how to lift it.
+  - No secrets: worked first time. The quote holds [REDACTED:assignment], and the fake key is found only in .env.
+- I also saw a false lesson prompt in the remember scene: `cat test/run.js` printed source text containing "ECONNREFUSED", which was taken as a failure. Claude answered it with skip.
+- Rehearsal cost $1.28 (plus $0.17 for s4). I reset the demo project to pristine. The demo project is not in the repo.
+
+**Files changed:** none in this repo besides this entry (demo project created outside the repo)
+
+**Where it stands:** waiting for them. The freeze holds at b1de8df. Scene 1 is not reliable because of the folder-rule gap for shell commands, and scene 4 needs the insisting prompts. A plugin fix for scene 1 would break the freeze, so it needs their decision.
