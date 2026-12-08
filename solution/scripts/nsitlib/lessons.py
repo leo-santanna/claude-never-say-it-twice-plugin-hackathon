@@ -106,8 +106,27 @@ def related(failed: str, ok: str) -> bool:
     return bool((_words(failed) & _words(ok)) & _INTENT)
 
 
+_EXIT_LINE = re.compile(r"(?i)^\s*(?:exit code|exit status)\s*\d+\s*$")
+_ERROR_LINE = re.compile(r"(?i)\berror\b|\w+Error\b|npm ERR!|\bfail(?:ed|ure|s|ing)?\b|\bfault\b|\bpanic\b|\bFAIL\b|not found|not installed|"
+                         r"no such file|missing|refused|denied|cannot|can't|could not|couldn't|unable to|timed? ?out|"
+                         r"traceback|fatal|unknown (?:command|option)|unrecognized|invalid|usage:|exception|abort")
+_SEARCH = re.compile(r"^\s*(?:grep|egrep|fgrep|rg|ag|ack|find|fd|locate|ls)\b")
+
+
+def _output_lines(text: str) -> list:
+    """Non-empty output lines without Claude Code's bare 'Exit code N' header."""
+    return [ln.strip() for ln in (text or "").splitlines() if ln.strip() and not _EXIT_LINE.search(ln)]
+
+
+def error_signal(text: str) -> str:
+    """The first line of the output that reports an error, else '' (an exit status alone is not evidence: grep, rg
+    and find exit non-zero when they simply find nothing)."""
+    return next((ln for ln in _output_lines(text) if _ERROR_LINE.search(ln)
+                 and not re.search(r"console\.\w+\(|\bthrow\b|\bcatch\b", ln)), "")
+
+
 def short_error(text: str, root: str) -> str:
-    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    lines = _output_lines(text)
     strong = r"^(?:\w*Error\b|npm ERR!|FAIL|fatal:|error:)|ECONNREFUSED|command not found|No such file|Traceback"
     pick = next((ln for ln in lines if re.search(strong, ln)), "") or \
         next((ln for ln in lines if re.search(r"(?i)error|failed|not found|missing|refused|denied|cannot|no such", ln)
@@ -117,7 +136,9 @@ def short_error(text: str, root: str) -> str:
 
 
 def note_failure(root: str, session: str, command: str, error: str) -> None:
-    if not command or _trivial(command):
+    """Remember a failed command only with a real failure signal: an error in its output. A search that printed
+    nothing, or a bare non-zero exit, is not evidence of how the project works."""
+    if not command or _trivial(command) or not error_signal(error):
         return
     with util.locked(root):
         data = _state.load(root)
@@ -197,7 +218,7 @@ def missing_tools(command: str, output: str, failed: bool) -> list:
         t = m.group(1)
         if t and t.lower() not in _NOT_TOOLS and re.search(r"(?<![\w.-])" + re.escape(t) + r"(?![\w-])", command):
             found.append(t)
-    probes = probed_tools(command)
+    probes = probed_tools(command) if _pure_probe(command) else []  # in a compound command the exit may be a search's
     status = re.search(r"(?m)^\s*([0-9]{1,3})\s*$", output.strip().splitlines()[-1]) if output.strip() else None
     hidden_fail = bool(status and status.group(1) != "0" and re.search(r"echo\s+\$\?", command))
     if probes and (failed or hidden_fail):
@@ -206,6 +227,38 @@ def missing_tools(command: str, output: str, failed: bool) -> list:
                     not re.search(r"(?i)\b" + re.escape(t) + r"\b[^\n]{0,20}\bv?\d+\.\d+", output):
                 found.append(t)
     return list(dict.fromkeys(found))
+
+
+_PROBE_SEG = re.compile(r"^\s*(?:(?:command\s+-v|which|type(?:\s+-[ptP])?|hash|whereis)\s+\S|(?:ls|test\s+-[ex]|\[\s+-[ex])\s+"
+                        r"(?:-\w+\s+)?(?:\./)?(?:node_modules/\.bin|\.?venv/bin|vendor/bin)/[\w.+-]+|[A-Za-z][\w.+-]*\s+(?:--version|-V|version)\b)")
+_PROBE_GLUE = re.compile(r"^\s*(?:cd\b|echo\s+[\"']?\$\?|true\b|:\s*$|$)")
+
+
+def _pure_probe(command: str) -> bool:
+    """Every segment is a presence probe (`command -v X`, `which X`, `X --version`, `ls .venv/bin/X`) or glue
+    (`cd`, `echo $?`): only then does a failed exit or empty output say the probed tool is absent."""
+    segs = _segs(command or "")
+    return bool(segs) and all(_PROBE_SEG.search(s) or _PROBE_GLUE.search(s) for s in segs) and \
+        any(_PROBE_SEG.search(s) for s in segs)
+
+
+def _tool_evidence(tool: str, command: str, output: str) -> str:
+    """The output line that shows the tool is absent, else what the failed probe did."""
+    line = next((ln for ln in _output_lines(output) if re.search(r"(?<![\w.-])" + re.escape(tool) + r"(?![\w-])", ln)
+                 and re.search(r"(?i)not found|not installed|no such file|not available|unavailable|missing|no \S+ in \(", ln)), "")
+    return line[:ERR_CHARS] if line else "the probe failed and printed nothing"
+
+
+def note_success(root: str, session: str, command: str) -> None:
+    """Remember the last few working, non-trivial commands: the 'worked' side of a lesson with no observed failure."""
+    if not command or _trivial(command):
+        return
+    with util.locked(root):
+        data = _state.load(root)
+        sess = data["sessions"].setdefault(session, {"seen": util.now_iso()})
+        ok = [c for c in sess.get("worked", []) if c != command]
+        sess["worked"] = (ok + [clip(clean_command(_redact.redact(command, root)), 120)])[-MAX_FAILURES:]
+        _state.save(root, data)
 
 
 def note_missing(root: str, session: str, command: str, output: str, failed: bool) -> list:
@@ -221,7 +274,7 @@ def note_missing(root: str, session: str, command: str, output: str, failed: boo
         new = [t for t in tools if t not in known]
         for t in new:
             miss.append({"tool": t, "probe": clip(clean_command(_redact.redact(command, root)), 80),
-                         "evidence": short_error(output, root) or "no output", "open": True})
+                         "evidence": _redact.redact(_tool_evidence(t, command, output), root), "open": True})
         sess["missing"] = miss[-MAX_FAILURES:]
         if new:
             _state.save(root, data)

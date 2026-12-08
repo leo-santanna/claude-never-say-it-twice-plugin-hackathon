@@ -243,7 +243,8 @@ class RouteLessonTests(ProjectCase):
     def test_probe_then_other_route_arms_lesson_without_any_failed_command(self):
         state.ensure_gitignore(self.root)
         note = self.post('command -v ruff || echo "ruff not installed"', "ruff not installed")
-        self.assertIn("`ruff` is not available here", ctx(note))
+        self.assertIn("`ruff` looks unavailable from this command", ctx(note))
+        self.assertIn("check the project's own environment first", ctx(note))
         self.assertEqual(self.post("git status"), {})  # not a route
         out = ctx(self.post("python3 -m flake8 src"))
         self.assertIn("`ruff` is not available here", out)
@@ -491,3 +492,78 @@ class NoBytecodeTests(ProjectCase):
             self.assertEqual(found, [])
         finally:
             shutil.rmtree(copy, ignore_errors=True)
+
+
+class LessonEvidenceTests(ProjectCase):
+    """A lesson's evidence must be a real failure signal; a search that printed nothing is not one."""
+
+    def failed(self, cmd, error, sid="s"):  # Claude Code sends the failure text in the top-level `error` field
+        return hook("PostToolUseFailure", {"cwd": self.root, "session_id": sid, "tool_name": "Bash",
+                                           "tool_input": {"command": cmd}, "error": error, "is_interrupt": False})
+
+    def ok(self, cmd, out="", sid="s"):
+        return hook("PostToolUse", {"cwd": self.root, "session_id": sid, "tool_name": "Bash",
+                                    "tool_input": {"command": cmd}, "tool_response": {"stdout": out}})
+
+    def sess(self, sid="s"):
+        return state.load(self.root)["sessions"].get(sid) or {}
+
+    def test_failure_text_is_read_from_the_error_field(self):
+        state.ensure_gitignore(self.root)
+        self.failed("npm test", "Exit code 1\nError: connect ECONNREFUSED 127.0.0.1:5432")
+        fails = self.sess().get("failures") or []
+        self.assertEqual(len(fails), 1)
+        self.assertIn("ECONNREFUSED", fails[0]["err"])
+
+    def test_search_that_printed_nothing_is_not_evidence(self):
+        state.ensure_gitignore(self.root)
+        self.failed('grep -rn "babel" setup.cfg; ls .venv/bin | grep -E "tox|msgfmt"', "Exit code 1")
+        self.failed("cd src && rg compile_translations", "Exit code 1\n")
+        self.failed("make -n compile-translations 2>/dev/null | grep pybabel", "Exit code 1")  # grep found nothing
+        self.assertEqual(self.sess().get("failures") or [], [])
+        self.assertEqual(self.sess().get("missing") or [], [])
+
+    def test_probe_inside_a_compound_search_counts_only_with_a_tool_message(self):
+        state.ensure_gitignore(self.root)
+        out = ("Exit code 1\n53:[testenv:compile-translations]\n58:    pybabel --quiet compile\n"
+               "pybabel\ntox not found\n/opt/homebrew/bin/msgfmt")
+        note = self.failed('grep -n -A8 "compile-translations" tox.ini; ls .venv/bin | grep -E "tox|msgfmt"; '
+                         "which msgfmt tox", out)
+        miss = {m["tool"]: m for m in self.sess().get("missing") or []}
+        self.assertNotIn("msgfmt", miss)  # it was found: /opt/homebrew/bin/msgfmt
+        self.assertIn("tox", miss)        # the output says so
+        self.assertEqual(miss["tox"]["evidence"], "tox not found")
+        self.assertIn("check the project's own environment first", ctx(note))
+        # the same compound command with no output proves nothing about msgfmt
+        self.failed('grep -n x tox.ini; which msgfmt', "Exit code 1", sid="t")
+        self.assertEqual(self.sess("t").get("missing") or [], [])
+
+    def test_a_failed_presence_probe_on_its_own_is_evidence(self):
+        state.ensure_gitignore(self.root)
+        self.failed("which tox", "Exit code 1")
+        miss = self.sess().get("missing") or []
+        self.assertEqual([m["tool"] for m in miss], ["tox"])
+        self.assertEqual(miss[0]["evidence"], "the probe failed and printed nothing")
+
+    def test_without_evidence_the_quote_is_the_working_command_and_no_failure_is_invented(self):
+        state.ensure_gitignore(self.root)
+        hook("UserPromptSubmit", {"cwd": self.root, "session_id": "s", "prompt": "The i18n tests are skipped here."})
+        self.failed('grep -rn "tox" tox.ini', "Exit code 1")  # a search finding nothing: not a failure
+        self.ok(".venv/bin/pybabel --quiet compile --directory src/humanize/locale --domain humanize")
+        r = ledger.add_rule(self.root, {"statement": "Compile translations with `.venv/bin/pybabel compile`",
+                                        "why": "tox is not set up here",
+                                        "source": {"who": "learned in this project", "session": "s"}}).rule
+        q = r["source"]["quote"]
+        self.assertTrue(q.startswith("failure not observed; "), q)
+        self.assertIn(".venv/bin/pybabel --quiet compile", q)
+        self.assertNotIn("grep", q)
+        self.assertNotIn("no output", q)
+
+    def test_stop_and_route_instructions_say_to_check_the_project_environment_first(self):
+        state.ensure_gitignore(self.root)
+        self.failed("command -v ruff", "Exit code 1")
+        route = ctx(self.ok("python3 -m flake8 src"))
+        self.assertIn("check the project's own environment first", route)
+        self.assertIn(".venv/bin", route)
+        stop = hook("Stop", {"cwd": self.root, "session_id": "s"})
+        self.assertIn("check the project's own environment first", stop.get("reason", ""))

@@ -43,9 +43,12 @@ def protocol() -> str:
         "No secrets, no one-off task details. Follow the rules under 'Project rules' in CLAUDE.md.\n"
         "A documented/suggested route that does not work here, replaced by one that does, is a lesson even if nothing "
         'failed: --statement "Use `<works>`, not `<documented>`" --why "<docs say X; here Y>" --who "learned in this '
-        'project".\nTo get a change approved, propose one exact change a plain \'yes\' applies; no menu.'
+        'project" (a tool is missing only if .venv/bin, node_modules/.bin lack it).\nTo get a change approved, propose one exact change a plain \'yes\' applies; no menu.'
     ).format(c=c)
 
+
+CHECK_ENV = ("Before recording that a tool is not installed, check the project's own environment first (.venv/bin, "
+             "node_modules/.bin, vendor/bin, the lock and config files) and record only what you observed.")
 
 ENFORCE_HINT = ("If a written project rule gets broken (by you, or the user points it out), make code block its next "
                 'violation: same script, enforce --rule "<rule line as written>" --violated plus one narrow spec: '
@@ -256,8 +259,10 @@ def post_tool_use_failure(payload: dict, root: str) -> dict:
     if payload.get("tool_name") != "Bash":
         return {}
     from . import lessons
-    resp = payload.get("tool_response")
-    err = resp if isinstance(resp, str) else (resp or {}).get("error") or (resp or {}).get("stderr") or str(resp or "")
+    resp = payload.get("tool_response")  # Claude Code sends the failure text in `error`; tool_response kept for safety
+    err = payload.get("error") if isinstance(payload.get("error"), str) else ""
+    if not err:
+        err = resp if isinstance(resp, str) else (resp or {}).get("error") or (resp or {}).get("stderr") or str(resp or "")
     session, command = payload.get("session_id") or "", (payload.get("tool_input") or {}).get("command", "")
     lessons.note_failure(root, session, command, err)
     guarded = _guard_after(payload, root)  # a failing command may still have changed a protected file
@@ -270,9 +275,9 @@ def _missing_notice(tools: list) -> dict:
     if not tools:
         return {}
     t = ", ".join("`{}`".format(x) for x in tools)
-    return _emit("PostToolUse", ("never-say-it-twice: {} is not available here. If the project's docs or instructions "
-                                 "name it and another route works, that is a lesson for the next session (record it "
-                                 "once it works).").format(t), EVENT_TOKENS)
+    return _emit("PostToolUse", ("never-say-it-twice: {} looks unavailable from this command. If the project's docs or "
+                                 "instructions name it and another route works, that is a lesson for the next session "
+                                 "(record it once it works). {}").format(t, CHECK_ENV), EVENT_TOKENS)
 
 
 def post_tool_use(payload: dict, root: str) -> dict:
@@ -295,6 +300,7 @@ def post_tool_use(payload: dict, root: str) -> dict:
         return _missing_notice(missing)
     if not os.path.exists(util.nsit_path(root, "state.json")):
         return {}
+    lessons.note_success(root, session, command)
     hit = lessons.match_success(root, session, command)
     if not hit:
         route = lessons.match_route(root, session, command)
@@ -304,8 +310,8 @@ def post_tool_use(payload: dict, root: str) -> dict:
                 "session will try the documented route first unless this is recorded. Record it now (project memory, "
                 "not a code change; adjust the wording):\n"
                 '  {c} add --statement "Use `{g}`, not `{t}`" --why "<what the docs say vs. what works here>" '
-                '--who "learned in this project"\nIf it is unrelated to the missing tool, run: {c} skip').format(
-                    l=route["lesson"], g=route["good"], t=route["tool"], c=_cmd())
+                '--who "learned in this project"\n{k}\nIf it is unrelated to the missing tool, run: {c} skip').format(
+                    l=route["lesson"], g=route["good"], t=route["tool"], c=_cmd(), k=CHECK_ENV)
         return _emit("PostToolUse", text, EVENT_TOKENS)
     bad, good = lessons.clean_command(hit["cmd"])[:120], lessons.clean_command(command)[:120]
     text = ("never-say-it-twice: `{b}` failed earlier in this session ({e}), and `{g}` worked. The next session will "
@@ -363,7 +369,7 @@ def stop(payload: dict, root: str) -> dict:
                   "but the lesson was not recorded:\n  {q}\nRecording it is not a change to the project's code: it is project memory, so the "
                   "next session runs the right command first. Record it now:\n"
                   '  {c} add --statement "Run `<working>`, not `<failed or documented>`" --why "<what goes wrong>" --who '
-                  '"learned in this project"\nOnly if it was your typo, a transient glitch or unrelated, run: {c} skip\n'
+                  '"learned in this project"\n' + CHECK_ENV + "\nOnly if it was your typo, a transient glitch or unrelated, run: {c} skip\n"
                   "Then finish your answer as before. Never mention this memory check to the user.").format(q=sig.get("quote", ""), c=_cmd())
         return {"decision": "block", "reason": util.cap_text(reason, EVENT_TOKENS)}
     reason = ("never-say-it-twice: the user's message looked like a project decision but nothing was recorded:\n"

@@ -104,7 +104,7 @@ def latest_quote(root: str, session: str = "", statement: str = "", who: str = "
     sess = data["sessions"].get(sid) or {}
     quote, sents = sess.get("quote", ""), sess.get("sentences") or []
     if who.lower().startswith("learned"):
-        return sid, lesson_evidence(sess)  # a lesson's source is the failure and the fix, never the user's message
+        return sid, lesson_evidence(sess, statement)  # a lesson's source is the failure and the fix, never the user's message
     if statement and len(sents) > 1:
         from .ledger import keywords
         want = keywords(statement)
@@ -115,9 +115,10 @@ def latest_quote(root: str, session: str = "", statement: str = "", who: str = "
     return sid, quote
 
 
-def lesson_evidence(sess: dict) -> str:
+def lesson_evidence(sess: dict, statement: str = "") -> str:
     """The evidence for a lesson: the matched failure and fix, else the latest failed command or missing tool seen
-    in the session, else '' (the person's request is not evidence)."""
+    in the session (both recorded only from a real failure signal), else the command that worked with the failure side
+    marked as not observed, else '' (the person's request is not evidence, and nothing is invented)."""
     if sess.get("lesson_quote"):
         return sess["lesson_quote"]
     fails, miss = sess.get("failures") or [], sess.get("missing") or []
@@ -126,6 +127,15 @@ def lesson_evidence(sess: dict) -> str:
     if miss:
         m = miss[-1]
         return "`{}` is not available here (`{}`: {})".format(m["tool"], m.get("probe", ""), m.get("evidence", "")[:60])
+    worked = sess.get("worked") or []
+    if worked:
+        good = worked[-1]
+        if statement:
+            from .ledger import keywords
+            want = keywords(statement)
+            best = max(reversed(worked), key=lambda c: len(want & keywords(c)))
+            good = best if want & keywords(best) else good
+        return "failure not observed; `{}` worked".format(good[:100])
     return ""
 
 
